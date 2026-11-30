@@ -1,4 +1,4 @@
-# agent-memory-ingest-snapshot — ingest and record reads stop scaling with vault size
+# agent-memory-ingest-snapshot — no whole-vault scan per ingest item, no listing per record read
 
 **Shipped**: 2026-11-30 via #803.
 Packages: `@fgv/ts-agent-memory` (minor, `BREAKING:`), `@fgv/ts-json-base` (minor, additive).
@@ -34,6 +34,10 @@ from N=0 to N=5000 on both trees (`result.md`).
 - **Three failures `main` surfaced eagerly now surface only when the record is touched**: an
   out-of-band corrupted or removed record, a corrupt sibling under LWW, a stored entityId the
   orchestrator's codec rejects.
+- **Cycle guard.** It walks the chain reachable from the proposed edges, so a long stored chain
+  costs its length; nothing scans the rest of the vault.
+- **Case-folding volumes.** A lookup confirms the on-disk spelling with one native real-path call,
+  so macOS and Windows keep the O(1) read without serving a misspelled record.
 - **Cost.** About 635 B more resident per record at open (mostly the snapshot index).
 
 ## Artifacts
