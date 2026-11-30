@@ -515,6 +515,44 @@ export class FsFileTreeAccessors<TCT extends string = string>
   }
 
   /**
+   * {@inheritDoc FileTree.IFileTreeAccessors.getChildItem}
+   */
+  public getChildItem(dirPath: string, name: string): Result<FileTreeItem<TCT> | undefined> {
+    return this._resolveConfined(dirPath).onSuccess((absolutePath) =>
+      captureResult(() => {
+        // `lstat` reports an entry the way the `Dirent`s behind `getChildren` do: a symbolic link,
+        // socket or other special entry is neither a file nor a directory, so it is `undefined` here
+        // exactly as it is absent from the listing.
+        if (
+          name.length === 0 ||
+          name === '.' ||
+          name === '..' ||
+          name.includes('/') ||
+          name.includes(path.sep)
+        ) {
+          // Not a single segment, so no listing could contain it.
+          return undefined;
+        }
+        const fullPath = this.resolveAbsolutePath(absolutePath, name);
+        const stat = fs.lstatSync(fullPath, { throwIfNoEntry: false });
+        if (stat === undefined) {
+          // Absent — but only if the directory itself is there, since a listing of a missing path
+          // fails rather than coming back empty. (A parent that is a file already threw ENOTDIR.)
+          fs.statSync(absolutePath);
+          return undefined;
+        }
+        if (stat.isDirectory()) {
+          return DirectoryItem.create<TCT>(fullPath, this).orThrow();
+        }
+        if (stat.isFile()) {
+          return FileItem.create<TCT>(fullPath, this).orThrow();
+        }
+        return undefined;
+      })
+    );
+  }
+
+  /**
    * Checks if a file at the given path can be saved.
    * @param path - The path to check.
    * @returns `DetailedSuccess` with {@link FileTree.SaveCapability} if the file can be saved,

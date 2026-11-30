@@ -241,6 +241,10 @@ class DirectoryItem<TCT extends string = string> implements IMutableBinaryFileTr
     // Warning: (ae-unresolved-inheritdoc-reference) The @inheritDoc reference could not be resolved: This type of declaration is not supported yet by the resolver
     //
     // (undocumented)
+    getChild(name: string): Result<FileTreeItem<TCT> | undefined>;
+    // Warning: (ae-unresolved-inheritdoc-reference) The @inheritDoc reference could not be resolved: This type of declaration is not supported yet by the resolver
+    //
+    // (undocumented)
     getChildren(): Result<ReadonlyArray<FileTreeItem<TCT>>>;
     // Warning: (ae-unresolved-inheritdoc-reference) The @inheritDoc reference could not be resolved: This type of declaration is not supported yet by the resolver
     //
@@ -512,6 +516,10 @@ class FsFileTreeAccessors<TCT extends string = string> implements IMutableBinary
     // (undocumented)
     getAtomicWriteCapabilities(directory: string): Result<IAtomicWriteCapabilities>;
     getBaseName(itemPath: string, suffix?: string): string;
+    // Warning: (ae-unresolved-inheritdoc-reference) The @inheritDoc reference could not be resolved: This type of declaration is not supported yet by the resolver
+    //
+    // (undocumented)
+    getChildItem(dirPath: string, name: string): Result<FileTreeItem<TCT> | undefined>;
     getChildren(dirPath: string): Result<ReadonlyArray<FileTreeItem<TCT>>>;
     getExtension(itemPath: string): string;
     // Warning: (ae-unresolved-inheritdoc-reference) The @inheritDoc reference could not be resolved: This type of declaration is not supported yet by the resolver
@@ -661,6 +669,9 @@ interface IDeleteChildOptions {
 // @public
 interface IFileTreeAccessors<TCT extends string = string> {
     getBaseName(path: string, suffix?: string): string;
+    // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+    // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+    getChildItem?(dirPath: string, name: string): Result<FileTreeItem<TCT> | undefined>;
     getChildren(path: string): Result<ReadonlyArray<FileTreeItem<TCT>>>;
     getExtension(path: string): string;
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
@@ -677,6 +688,9 @@ interface IFileTreeAccessors<TCT extends string = string> {
 // @public
 interface IFileTreeDirectoryItem<TCT extends string = string> {
     readonly absolutePath: string;
+    // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+    // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+    getChild?(name: string): Result<FileTreeItem<TCT> | undefined>;
     getChildren(): Result<ReadonlyArray<FileTreeItem<TCT>>>;
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
     getStorageIdentity?(): IFileTreeStorageIdentity<TCT>;
@@ -939,6 +953,10 @@ class InMemoryTreeAccessors<TCT extends string = string> implements IMutableFile
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
     getAtomicWriteCapabilities(directory: string): Result<IAtomicWriteCapabilities>;
     getBaseName(path: string, suffix?: string): string;
+    // Warning: (ae-unresolved-inheritdoc-reference) The @inheritDoc reference could not be resolved: This type of declaration is not supported yet by the resolver
+    //
+    // (undocumented)
+    getChildItem(dirPath: string, name: string): Result<FileTreeItem<TCT> | undefined>;
     getChildren(path: string): Result<ReadonlyArray<FileTreeItem<TCT>>>;
     getExtension(path: string): string;
     getFileBytes(path: string): Result<Uint8Array>;

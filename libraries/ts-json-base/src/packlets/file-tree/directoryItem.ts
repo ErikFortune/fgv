@@ -115,6 +115,16 @@ export class DirectoryItem<TCT extends string = string>
   }
 
   /**
+   * {@inheritDoc FileTree.IFileTreeDirectoryItem.getChild}
+   */
+  public getChild(name: string): Result<FileTreeItem<TCT> | undefined> {
+    if (this._hal.getChildItem !== undefined) {
+      return this._hal.getChildItem(this.absolutePath, name);
+    }
+    return this.getChildren().onSuccess((children) => succeed(children.find((c) => c.name === name)));
+  }
+
+  /**
    * {@inheritDoc FileTree.IMutableFileTreeDirectoryItem.createChildFile}
    */
   public createChildFile(name: string, contents: string): Result<IMutableFileTreeFileItem<TCT>> {

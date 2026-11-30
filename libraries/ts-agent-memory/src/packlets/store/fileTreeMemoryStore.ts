@@ -50,6 +50,7 @@ import {
   IScopeCoding,
   decodeScopeDir,
   deleteRecordFile,
+  findRecordFile,
   resolveScopeDir,
   writeRecordFile
 } from './storeFileAccess';
@@ -1733,11 +1734,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
       if (scopeDir === undefined) {
         return fail(`'${id}': scope '${scope}' not found`);
       }
-      return scopeDir.getChildren().onSuccess((children) => {
-        const targetName: string = `${id}${MEMORY_FILE_EXTENSION}`;
-        const file: FileTree.IFileTreeFileItem | undefined = children.find(
-          (c): c is FileTree.IFileTreeFileItem => c.type === 'file' && c.name === targetName
-        );
+      return findRecordFile(scopeDir, id).onSuccess((file) => {
         /* c8 ignore next 3 - defensive: the file exists for any indexed record */
         if (file === undefined) {
           return fail(`'${id}': file not found`);
@@ -1843,11 +1840,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
       if (scopeDir === undefined) {
         return succeed(undefined);
       }
-      return scopeDir.getChildren().onSuccess((children) => {
-        const targetName: string = `${idStem}${MEMORY_FILE_EXTENSION}`;
-        const file: FileTree.IFileTreeFileItem | undefined = children.find(
-          (c): c is FileTree.IFileTreeFileItem => c.type === 'file' && c.name === targetName
-        );
+      return findRecordFile(scopeDir, idStem).onSuccess((file) => {
         if (file === undefined) {
           return succeed(undefined);
         }

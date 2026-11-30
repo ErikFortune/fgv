@@ -469,6 +469,27 @@ export class InMemoryTreeAccessors<TCT extends string = string>
     });
   }
 
+  /**
+   * {@inheritDoc FileTree.IFileTreeAccessors.getChildItem}
+   */
+  public getChildItem(dirPath: string, name: string): Result<FileTreeItem<TCT> | undefined> {
+    const item = this._tree.byAbsolutePath.get(dirPath);
+    if (item === undefined) {
+      return fail(`${dirPath}: not found`);
+    }
+    if (!(item instanceof InMemoryDirectory)) {
+      return fail(`${dirPath}: not a directory`);
+    }
+    const child = item.children.get(name);
+    if (child instanceof InMemoryFile) {
+      return FileItem.create<TCT>(child.absolutePath, this);
+    }
+    if (child instanceof InMemoryDirectory) {
+      return DirectoryItem.create<TCT>(child.absolutePath, this);
+    }
+    return succeed(undefined);
+  }
+
   private _addMutableFile(
     path: string,
     contents: unknown,

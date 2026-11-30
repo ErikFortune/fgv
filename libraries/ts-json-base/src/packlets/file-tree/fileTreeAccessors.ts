@@ -355,6 +355,21 @@ export interface IFileTreeDirectoryItem<TCT extends string = string> {
   getChildren(): Result<ReadonlyArray<FileTreeItem<TCT>>>;
 
   /**
+   * Gets one child of the directory by name: exactly the item {@link FileTree.IFileTreeDirectoryItem.getChildren | getChildren}
+   * would contain under `name`, or `undefined` when it would contain none.
+   *
+   * @remarks
+   * Optional. Where the item's accessors implement
+   * {@link FileTree.IFileTreeAccessors.getChildItem | getChildItem} it answers without listing the
+   * directory, so its cost does not depend on how many siblings `name` has. It is defined by the
+   * listing, not by a path lookup: on a filesystem a listing does not show a symbolic link, so neither
+   * does this, although `getItem` on the same path would resolve it.
+   * @param name - The child's name, a single path segment.
+   * @returns `Success` with the child or `undefined`, or `Failure` when the directory cannot be read.
+   */
+  getChild?(name: string): Result<FileTreeItem<TCT> | undefined>;
+
+  /**
    * Says what storage this directory names, so a consumer can tell whether two
    * directory items reach the same place. Optional: an item that cannot say
    * leaves it absent. See {@link FileTree.IFileTreeStorageIdentity}.
@@ -627,6 +642,22 @@ export interface IFileTreeAccessors<TCT extends string = string> {
    * @returns The children of the directory.
    */
   getChildren(path: string): Result<ReadonlyArray<FileTreeItem<TCT>>>;
+
+  /**
+   * Gets one child of a directory by name: exactly the item
+   * {@link FileTree.IFileTreeAccessors.getChildren | getChildren} would return for `dirPath` under
+   * `name`, or `undefined` when it would return none — without listing the directory.
+   *
+   * @remarks
+   * Optional, so existing accessors are unaffected; a caller without it lists the directory instead
+   * (as {@link FileTree.DirectoryItem.getChild | DirectoryItem.getChild} does). An implementation must
+   * agree with its own `getChildren` on every name, including the entries a listing hides.
+   * @param dirPath - Path of the directory.
+   * @param name - The child's name, a single path segment.
+   * @returns `Success` with the child or `undefined`, or `Failure` when `dirPath` cannot be read as
+   * a directory (the same cases in which `getChildren` fails).
+   */
+  getChildItem?(dirPath: string, name: string): Result<FileTreeItem<TCT> | undefined>;
 }
 
 /**

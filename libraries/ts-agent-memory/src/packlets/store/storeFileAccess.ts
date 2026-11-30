@@ -119,9 +119,58 @@ export function encodeScope(scopes: IScopeCoding, scope: MemoryScopeKey): Result
  */
 
 /**
+ * One child of `dir` by name: exactly what its listing would show under `name`, or `undefined`.
+ *
+ * @remarks
+ * Asks for the one name (`getChild`) where the directory item can, so the cost does not depend on how
+ * many siblings the child has — a temporal kind keeps one directory per entity side by side, and a
+ * flat kind keeps every record of a scope in one directory. Lists only for an item that cannot. Either
+ * way the answer is the listing's, so an entry a filesystem listing hides (a symbolic link) stays as
+ * invisible to a read as it is to the open walk. Nothing is cached: every call asks the backend, so a
+ * write or delete is seen by the very next lookup.
+ * @internal
+ */
+export function childOf(
+  dir: FileTree.IFileTreeDirectoryItem,
+  name: string
+): Result<FileTree.FileTreeItem | undefined> {
+  if (dir.getChild !== undefined) {
+    return dir.getChild(name);
+  }
+  return dir.getChildren().onSuccess((children) => succeed(children.find((c) => c.name === name)));
+}
+
+/** The child directory `name` of `dir`, or `undefined` when there is none. */
+function childDirectory(
+  dir: FileTree.IFileTreeDirectoryItem,
+  name: string
+): Result<FileTree.IFileTreeDirectoryItem | undefined> {
+  return childOf(dir, name).onSuccess((child) => succeed(child?.type === 'directory' ? child : undefined));
+}
+
+/** The child file `name` of `dir`, or `undefined` when there is none. */
+function childFile(
+  dir: FileTree.IFileTreeDirectoryItem,
+  name: string
+): Result<FileTree.IFileTreeFileItem | undefined> {
+  return childOf(dir, name).onSuccess((child) => succeed(child?.type === 'file' ? child : undefined));
+}
+
+/**
+ * The record file `<idStem>.md` in a scope directory, or `undefined` when it is absent.
+ * @internal
+ */
+export function findRecordFile(
+  scopeDir: FileTree.IFileTreeDirectoryItem,
+  idStem: string
+): Result<FileTree.IFileTreeFileItem | undefined> {
+  return childFile(scopeDir, `${idStem}${MEMORY_FILE_EXTENSION}`);
+}
+
+/**
  * Resolve the directory for a scope, returning `undefined` when it does not
- * exist. Navigation only — does not create. Folds the path segments through
- * `getChildren` so an absent segment short-circuits to `undefined`.
+ * exist. Navigation only — does not create. Looks up one path segment at a time,
+ * so an absent segment short-circuits to `undefined`.
  */
 export function resolveScopeDir(
   root: FileTree.IMutableFileTreeDirectoryItem,
@@ -132,20 +181,9 @@ export function resolveScopeDir(
     const segments: string[] = encoded.split('/').filter((s) => s.length > 0);
     return segments.reduce<Result<FileTree.IFileTreeDirectoryItem | undefined>>(
       (acc, segment) =>
-        acc.onSuccess((current) => {
-          if (current === undefined) {
-            return succeed(undefined);
-          }
-          return current
-            .getChildren()
-            .onSuccess((children) =>
-              succeed(
-                children.find(
-                  (c): c is FileTree.IFileTreeDirectoryItem => c.type === 'directory' && c.name === segment
-                )
-              )
-            );
-        }),
+        acc.onSuccess((current) =>
+          current === undefined ? succeed(undefined) : childDirectory(current, segment)
+        ),
       succeed(root)
     );
   });
@@ -158,8 +196,9 @@ export function resolveScopeDir(
  * A directory the store writes into must be one its reads can find. A filesystem listing shows only
  * real files and directories, so an entry it hides — a symbolic link, say — is invisible to every
  * read, the open walk and the sweep, while a create over it can still succeed and send the write
- * through the link. A record written there could never be read back. Re-listing after the create
- * is what tells "created" from "something unlisted was already there".
+ * through the link. A record written there could never be read back. Asking the listing for the
+ * name after the create (by {@link childOf}, which answers as the listing does without reading all
+ * of it) is what tells "created" from "something unlisted was already there".
  */
 function createListedDirectory(
   parent: FileTree.IMutableFileTreeDirectoryItem,
@@ -168,16 +207,14 @@ function createListedDirectory(
   return parent
     .createChildDirectory(name)
     .onSuccess((created) =>
-      parent
-        .getChildren()
-        .onSuccess((children) =>
-          children.some((c) => c.type === 'directory' && c.name === name)
-            ? succeed(created)
-            : fail<FileTree.IMutableFileTreeDirectoryItem>(
-                `memory store: '${created.absolutePath}' exists but is not a directory the store can list ` +
-                  `(a symbolic link or other special entry); a record written there could never be read back`
-              )
-        )
+      childDirectory(parent, name).onSuccess((listed) =>
+        listed !== undefined
+          ? succeed(created)
+          : fail<FileTree.IMutableFileTreeDirectoryItem>(
+              `memory store: '${created.absolutePath}' exists but is not a directory the store can list ` +
+                `(a symbolic link or other special entry); a record written there could never be read back`
+            )
+      )
     );
 }
 
@@ -192,10 +229,7 @@ export function ensureScopeDir(
     return segments.reduce<Result<FileTree.IMutableFileTreeDirectoryItem>>(
       (acc, segment) =>
         acc.onSuccess((current) =>
-          current.getChildren().onSuccess((children) => {
-            const existing: FileTree.FileTreeItem | undefined = children.find(
-              (c) => c.type === 'directory' && c.name === segment
-            );
+          childDirectory(current, segment).onSuccess((existing) => {
             if (existing === undefined) {
               return createListedDirectory(current, segment);
             }
@@ -292,10 +326,7 @@ function writePlain(
   fileName: string,
   raw: string
 ): Result<true> {
-  return scopeDir.getChildren().onSuccess((children) => {
-    const existing: FileTree.FileTreeItem | undefined = children.find(
-      (c) => c.type === 'file' && c.name === fileName
-    );
+  return childFile(scopeDir, fileName).onSuccess((existing) => {
     if (existing === undefined) {
       return scopeDir.createChildFile(fileName, raw).onSuccess(() => succeed(true));
     }
@@ -364,12 +395,9 @@ function readChildText(
   scopeDir: FileTree.IFileTreeDirectoryItem,
   fileName: string
 ): Result<string | undefined> {
-  return scopeDir.getChildren().onSuccess((children) => {
-    const file: FileTree.IFileTreeFileItem | undefined = children.find(
-      (c): c is FileTree.IFileTreeFileItem => c.type === 'file' && c.name === fileName
-    );
-    return file === undefined ? succeed(undefined) : file.getRawContents();
-  });
+  return childFile(scopeDir, fileName).onSuccess((file) =>
+    file === undefined ? succeed(undefined) : file.getRawContents()
+  );
 }
 
 /**
@@ -393,14 +421,12 @@ export function deleteRecordFile(
       if (scopeDir === undefined) {
         return fail(`memory delete: scope '${scope}' not found`);
       }
-      const fileName: string = `${idStem}${MEMORY_FILE_EXTENSION}`;
-      return scopeDir.getChildren().onSuccess((children) => {
-        const file: FileTree.FileTreeItem | undefined = children.find(
-          (c) => c.type === 'file' && c.name === fileName
-        );
+      return findRecordFile(scopeDir, idStem).onSuccess((file) => {
         /* c8 ignore next 3 -- unreachable: callers read the record (hence the file) first */
         if (file === undefined) {
-          return fail(`memory delete: file '${fileName}' not found in scope '${scope}'`);
+          return fail(
+            `memory delete: file '${idStem}${MEMORY_FILE_EXTENSION}' not found in scope '${scope}'`
+          );
         }
         /* c8 ignore next 3 -- defensive: a file in a mutable tree is mutable; guards a read-only adapter */
         if (!FileTree.isMutableFileItem(file)) {
