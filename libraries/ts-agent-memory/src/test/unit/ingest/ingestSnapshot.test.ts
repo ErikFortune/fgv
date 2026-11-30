@@ -5,12 +5,17 @@
 
 /**
  * The ingest orchestrator reasons over the store's copy-on-write entry snapshot rather than a
- * whole-vault read. These tests pin that the change preserves behaviour (against a reference store
- * whose snapshot IS a whole-vault read), that the cycle guard keeps its semantics while walking only
- * what the proposed edges reach, and that a pass reads no files it does not need.
+ * whole-vault read. These tests pin that the change preserves behaviour — against outcomes and
+ * stored trees produced by the code it replaced, and against a store whose snapshot IS a whole-vault
+ * read — that the cycle guard keeps its semantics while walking only what the proposed edges reach,
+ * that a neighbour moved under layer-2 is a conflict rather than a stale judgement, and that a pass
+ * reads no files it does not need.
  */
 
 import '@fgv/ts-utils-jest';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { Converters, Result, fail, succeed } from '@fgv/ts-utils';
 import { FileTree } from '@fgv/ts-json-base';
 import {
@@ -28,6 +33,7 @@ import {
   IIndexedMemoryEntry,
   IIngestItem,
   IIngestItemResult,
+  IIngestedRecordResult,
   IMemoryDeleteOptions,
   IMemoryEntrySnapshot,
   IMemoryRecord,
@@ -35,6 +41,7 @@ import {
   IMemoryStore,
   IMemoryWriteOptions,
   IScopedMemoryRecord,
+  IVectorIndex,
   IWritePolicy,
   InMemoryCosineIndex,
   Kind,
@@ -42,12 +49,14 @@ import {
   LinkType,
   LtmIdentityCodec,
   MemoryCapCullPolicy,
+  MemoryEmbedder,
   MemoryId,
   MemoryIngestOrchestrator,
   MemoryListSelection,
   MemoryScopeKey,
   MemoryWriteResult,
   ReconcileReport,
+  ResolutionVerdict,
   TemporalIdentityCodec,
   TemporalVersionedPolicy,
   keyedMemoryEntry,
@@ -75,17 +84,26 @@ function registry(): BodyConverterRegistry {
   return reg;
 }
 
-function open(root: FileTree.IMutableFileTreeDirectoryItem, clock: () => number): FileTreeMemoryStore {
+interface IOpenOptions {
+  readonly clock?: () => number;
+  readonly vectorIndex?: IVectorIndex;
+  readonly embed?: MemoryEmbedder;
+  readonly codecs?: ReadonlyMap<Kind, IIdentityCodec>;
+}
+
+function open(root: FileTree.IMutableFileTreeDirectoryItem, options: IOpenOptions = {}): FileTreeMemoryStore {
   return FileTreeMemoryStore.create({
     root,
     registry: registry(),
-    codecs,
+    codecs: options.codecs ?? codecs,
     writePolicies: new Map<Kind, IWritePolicy>([
       [factKind, TemporalVersionedPolicy.create().orThrow()],
       // An 'entity'-granularity kind, so layer-1's per-entity narrowing is exercised.
       [ltmKind, MemoryCapCullPolicy.create({ mutableFields: ['body', 'links'] }).orThrow()]
     ]),
-    clock
+    clock: options.clock ?? ((): number => 1),
+    vectorIndex: options.vectorIndex,
+    embed: options.embed
   }).orThrow();
 }
 
@@ -117,7 +135,7 @@ function edge(source: IEdgeTarget, target: IEdgeTarget): ICandidateEdge {
   return { source, edge: { type: 'rel' as LinkType, target } };
 }
 
-/** What one item extracts and relates: the host stages read it straight off the item. */
+/** What one hand-written item extracts and relates: the host stages read it straight off the item. */
 interface IScript {
   readonly candidates: ReadonlyArray<ICandidateRecord>;
   readonly edges?: ReadonlyArray<ICandidateEdge>;
@@ -138,43 +156,25 @@ function scripted(store: IMemoryStore, cycleGuard: 'reject' | 'off' = 'reject'):
   }).orThrow();
 }
 
-/**
- * A store whose entry snapshot is built from a whole-vault read taken immediately before each
- * item — what the orchestrator reasoned over before it had a snapshot to ask. Everything else
- * delegates to a real store.
- */
-class WholeVaultReadStore implements IMemoryStore {
-  private _frozen: EntrySnapshotIndex = EntrySnapshotIndex.create().orThrow();
-  private readonly _inner: FileTreeMemoryStore;
-  public constructor(inner: FileTreeMemoryStore) {
+/** An `IMemoryStore` that delegates to a real store except where a test overrides a member. */
+class DelegatingStore implements IMemoryStore {
+  protected readonly _inner: FileTreeMemoryStore;
+  private readonly _overrides: Partial<Pick<IMemoryStore, 'openEntrySnapshot' | 'resolveRecord'>>;
+  public constructor(
+    inner: FileTreeMemoryStore,
+    overrides: Partial<Pick<IMemoryStore, 'openEntrySnapshot' | 'resolveRecord'>> = {}
+  ) {
     this._inner = inner;
+    this._overrides = overrides;
   }
-
-  /** Re-read every record and freeze the result as the next item's snapshot. */
-  public async readWholeVault(): Promise<Result<number>> {
-    return (await this._inner.list(scanEveryRecord())).onSuccess((records) => {
-      const index: EntrySnapshotIndex = EntrySnapshotIndex.create().orThrow();
-      this._frozen = index;
-      return index.rebuild(
-        records.map((record) => {
-          // The store's scope invariant: a record lives where its codec places it.
-          const scope: MemoryScopeKey = this._inner
-            .resolveIdentity(record.envelope.kind, record.envelope.entityId)
-            .orThrow().scope;
-          return keyedMemoryEntry({ scope, envelope: record.envelope }, record.body);
-        })
-      );
-    });
-  }
-
   public openEntrySnapshot(): Result<IMemoryEntrySnapshot> {
-    return succeed(this._frozen.open());
+    return this._overrides.openEntrySnapshot?.() ?? this._inner.openEntrySnapshot();
+  }
+  public resolveRecord(scope: MemoryScopeKey, id: MemoryId): Result<IMemoryRecord<unknown> | undefined> {
+    return this._overrides.resolveRecord?.(scope, id) ?? this._inner.resolveRecord(scope, id);
   }
   public resolveIdentity(kind: Kind, entityId: EntityId): Result<IIdentityCodecResult> {
     return this._inner.resolveIdentity(kind, entityId);
-  }
-  public resolveRecord(scope: MemoryScopeKey, id: MemoryId): Result<IMemoryRecord<unknown> | undefined> {
-    return this._inner.resolveRecord(scope, id);
   }
   public get(kind: Kind, entityId: EntityId): Promise<Result<IMemoryRecord<unknown> | undefined>> {
     return this._inner.get(kind, entityId);
@@ -221,26 +221,92 @@ class WholeVaultReadStore implements IMemoryStore {
   }
 }
 
-/** Every file under `dir`, path → contents. */
-function treeOf(dir: FileTree.IFileTreeDirectoryItem, prefix: string = ''): Map<string, string> {
-  const out: Map<string, string> = new Map<string, string>();
-  for (const child of dir.getChildren().orThrow()) {
-    if (child.type === 'directory') {
-      for (const [p, contents] of treeOf(child, `${prefix}${child.name}/`)) {
-        out.set(p, contents);
-      }
-    } else {
-      out.set(`${prefix}${child.name}`, child.getRawContents().orThrow());
-    }
+/**
+ * A store whose entry snapshot is built from a whole-vault read taken immediately before each item —
+ * the data the orchestrator reasoned over before it had a snapshot to ask.
+ */
+class WholeVaultReadStore extends DelegatingStore {
+  private _frozen: EntrySnapshotIndex = EntrySnapshotIndex.create().orThrow();
+
+  /** Re-read every record and freeze the result as the next item's snapshot. */
+  public async readWholeVault(): Promise<Result<number>> {
+    return (await this._inner.list(scanEveryRecord())).onSuccess((records) => {
+      const index: EntrySnapshotIndex = EntrySnapshotIndex.create().orThrow();
+      this._frozen = index;
+      return index.rebuild(
+        records.map((record) => {
+          // The store's scope invariant: a record lives where its codec places it.
+          const scope: MemoryScopeKey = this._inner
+            .resolveIdentity(record.envelope.kind, record.envelope.entityId)
+            .orThrow().scope;
+          return keyedMemoryEntry({ scope, envelope: record.envelope }, record.body);
+        })
+      );
+    });
   }
-  return out;
+
+  public openEntrySnapshot(): Result<IMemoryEntrySnapshot> {
+    return succeed(this._frozen.open());
+  }
 }
 
-/** An item's outcome reduced to what must match: dispositions, ids and edges, or the failure. */
+// ---- The replayed sequence --------------------------------------------------------------------
+
+type Address = readonly [string, string];
+
+interface ISequenceItem {
+  readonly id: string;
+  readonly candidates: ReadonlyArray<readonly [string, string, string]>;
+  readonly edges?: ReadonlyArray<readonly [Address, Address]>;
+  readonly resolve?: { readonly verdict: 'merge-into' | 'supersede'; readonly target: Address };
+}
+
+interface ISequence {
+  readonly vectors: Record<string, ReadonlyArray<number>>;
+  readonly defaultVector: ReadonlyArray<number>;
+  readonly items: ReadonlyArray<ISequenceItem>;
+}
+
+interface IReplayed {
+  readonly outcomes: ReadonlyArray<unknown>;
+  readonly tree: Record<string, string>;
+}
+
+// Fixtures live beside the sources; the compiled test runs from `lib/test/...`.
+const FIXTURES: string = path.resolve(__dirname, '../../../../src/test/unit/ingest/fixtures');
+const SEQUENCE: ISequence = JSON.parse(fs.readFileSync(path.join(FIXTURES, 'snapshotSequence.json'), 'utf8'));
+/** Produced on origin/main at bdc629ed1 by `replay-sequence.js` (in the stream's task directory). */
+const ON_MAIN: IReplayed = JSON.parse(
+  fs.readFileSync(path.join(FIXTURES, 'snapshotSequence.main.json'), 'utf8')
+);
+
+const target = ([scope, id]: Address): IEdgeTarget => at(scope as MemoryScopeKey, id);
+const vectorOf = (body: unknown): Float32Array =>
+  Float32Array.from(SEQUENCE.vectors[String(body)] ?? SEQUENCE.defaultVector);
+const embedder: MemoryEmbedder = (record) => Promise.resolve(succeed(vectorOf(record.body)));
+
+/** Every file under `dir`, path → first 16 hex chars of the sha256 of its contents. */
+function treeOf(dir: FileTree.IFileTreeDirectoryItem, prefix: string = ''): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const child of dir.getChildren().orThrow()) {
+    if (child.type === 'directory') {
+      Object.assign(out, treeOf(child, `${prefix}${child.name}/`));
+    } else {
+      out[`${prefix}${child.name}`] = crypto
+        .createHash('sha256')
+        .update(child.getRawContents().orThrow())
+        .digest('hex')
+        .slice(0, 16);
+    }
+  }
+  return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+/** An item's outcome reduced to what must match: dispositions, verdicts, ids and edges, or the failure. */
 function outcomeOf(result: Result<IIngestItemResult>): unknown {
   return result.isFailure()
     ? { failed: result.message }
-    : result.value.records.map((r) => ({
+    : result.value.records.map((r: IIngestedRecordResult) => ({
         disposition: r.disposition,
         verdict: r.resolution.verdict,
         id: r.id,
@@ -250,69 +316,49 @@ function outcomeOf(result: Result<IIngestItemResult>): unknown {
       }));
 }
 
-/**
- * Duplicates (content- and entity-scoped), temporal versions, a stem shared across scopes, edges
- * (including one redirected onto a collapsed duplicate's target), a cycle through stored edges, a
- * cycle within one item's proposals, and a cross-scope edge a stem-conflating guard would reject.
- */
-const SEQUENCE: ReadonlyArray<IIngestItem> = [
-  {
-    id: 'i1',
-    content: {
-      candidates: [candidate(noteKind, 'a', 'apple'), candidate(noteKind, 'b', 'banana')],
-      edges: [edge(k('a'), k('b'))]
+/** The replayed sequence's host stages, exactly as `replay-sequence.js` wires them. */
+function replayOrchestrator(store: IMemoryStore, vectorIndex: IVectorIndex): MemoryIngestOrchestrator {
+  const script = (item: IIngestItem): ISequenceItem =>
+    SEQUENCE.items.find((i) => i.id === item.id) as ISequenceItem;
+  return MemoryIngestOrchestrator.create({
+    store,
+    registry: registry(),
+    codecs,
+    vectorIndex,
+    embed: embedder,
+    classifier: {
+      classify: (item) => Promise.resolve(succeed({ kind: script(item).candidates[0][0] as Kind }))
+    },
+    extractor: {
+      extract: (item) =>
+        Promise.resolve(
+          succeed(script(item).candidates.map(([kind, id, body]) => candidate(kind as Kind, id, body)))
+        )
+    },
+    relationExtractor: {
+      relate: (ctx) =>
+        Promise.resolve(succeed((script(ctx.item).edges ?? []).map(([s, t]) => edge(target(s), target(t)))))
+    },
+    entityResolver: {
+      resolve: (cand, hits) => {
+        const want = SEQUENCE.items.find((i) =>
+          i.candidates.some(
+            ([kind, id, body]) =>
+              kind === cand.envelope.kind && id === cand.envelope.entityId && body === cand.body
+          )
+        )?.resolve;
+        const named: boolean =
+          want !== undefined &&
+          hits.some((h) => h.target.scope === want.target[0] && h.target.id === want.target[1]);
+        const verdict: ResolutionVerdict =
+          want !== undefined && named
+            ? { verdict: want.verdict, target: target(want.target) }
+            : { verdict: 'new' };
+        return Promise.resolve(succeed(verdict));
+      }
     }
-  },
-  {
-    id: 'i2',
-    content: {
-      candidates: [candidate(noteKind, 'c', 'apple'), candidate(noteKind, 'd', 'date')],
-      edges: [edge(k('d'), k('c')), edge(k('d'), k('a'))]
-    }
-  },
-  { id: 'i3', content: { candidates: [candidate(factKind, 'f1', 'first truth')] } },
-  {
-    id: 'i4',
-    content: { candidates: [candidate(factKind, 'f1', 'second truth'), candidate(factKind, 'f2', 'other')] }
-  },
-  { id: 'i5', content: { candidates: [candidate(factKind, 'f1', 'second truth')] } },
-  {
-    id: 'i6',
-    content: {
-      candidates: [
-        candidate(ltmKind, 'shared', 'turn text'),
-        candidate(ltmKind, 'other', 'turn text'),
-        candidate(noteKind, 'shared', 'note text')
-      ],
-      edges: [edge(k('shared'), c('other'))]
-    }
-  },
-  {
-    id: 'i7',
-    content: {
-      candidates: [candidate(ltmKind, 'shared', 'turn text revised')],
-      edges: [edge(c('shared'), k('shared'))]
-    }
-  },
-  {
-    id: 'i8',
-    content: { candidates: [candidate(noteKind, 'b', 'banana split')], edges: [edge(k('b'), k('d'))] }
-  },
-  {
-    id: 'i9',
-    content: {
-      candidates: [candidate(noteKind, 'x', 'ex'), candidate(noteKind, 'y', 'why')],
-      edges: [edge(k('x'), k('y')), edge(k('y'), k('x'))]
-    }
-  },
-  {
-    id: 'i10',
-    content: {
-      candidates: [candidate(noteKind, 'e', 'apple'), candidate(noteKind, 'g', 'grape')],
-      edges: [edge(k('g'), k('e'))]
-    }
-  }
-];
+  }).orThrow();
+}
 
 describe.each<CountedBackend>(['memory', 'fs'])('ingest over an entry snapshot (%s)', (backend) => {
   const roots: ICountedRoot[] = [];
@@ -324,80 +370,67 @@ describe.each<CountedBackend>(['memory', 'fs'])('ingest over an entry snapshot (
     roots.push(r);
     return r;
   }
+  function counter(): () => number {
+    let next: number = 1;
+    return () => next++;
+  }
 
-  test('produces the same stored tree and results as reasoning over a whole-vault read', async () => {
-    let liveClock: number = 1;
-    let readClock: number = 1;
+  test('produces the outcomes and the stored tree the pre-snapshot code produced on main', async () => {
+    const root = newRoot();
+    const vectorIndex = InMemoryCosineIndex.create().orThrow();
+    const store = open(root.root, { clock: counter(), vectorIndex, embed: embedder });
+    const orch = replayOrchestrator(store, vectorIndex);
+    const outcomes: unknown[] = [];
+    for (const item of SEQUENCE.items) {
+      outcomes.push(outcomeOf(await orch.ingestItem({ id: item.id, content: item.id })));
+    }
+    expect(outcomes).toEqual(ON_MAIN.outcomes);
+    expect(treeOf(root.root)).toEqual(ON_MAIN.tree);
+  });
+
+  test('agrees with a store whose snapshot is a whole-vault read, item by item', async () => {
     const liveRoot = newRoot();
     const readRoot = newRoot();
-    const live = open(liveRoot.root, () => liveClock++);
-    const reference = new WholeVaultReadStore(open(readRoot.root, () => readClock++));
-    const liveOrch = scripted(live);
-    const readOrch = scripted(reference);
-
-    const outcomes: unknown[] = [];
-    for (const item of SEQUENCE) {
+    const liveVectors = InMemoryCosineIndex.create().orThrow();
+    const readVectors = InMemoryCosineIndex.create().orThrow();
+    const live = open(liveRoot.root, { clock: counter(), vectorIndex: liveVectors, embed: embedder });
+    const reference = new WholeVaultReadStore(
+      open(readRoot.root, { clock: counter(), vectorIndex: readVectors, embed: embedder })
+    );
+    const liveOrch = replayOrchestrator(live, liveVectors);
+    const readOrch = replayOrchestrator(reference, readVectors);
+    for (const item of SEQUENCE.items) {
       (await reference.readWholeVault()).orThrow();
-      const a = outcomeOf(await liveOrch.ingestItem(item));
-      const b = outcomeOf(await readOrch.ingestItem(item));
-      expect(a).toEqual(b);
-      outcomes.push(a);
+      expect(outcomeOf(await liveOrch.ingestItem({ id: item.id, content: item.id }))).toEqual(
+        outcomeOf(await readOrch.ingestItem({ id: item.id, content: item.id }))
+      );
     }
     expect(treeOf(liveRoot.root)).toEqual(treeOf(readRoot.root));
-
-    // And the outcomes are the ones the sequence was built to produce.
-    expect(outcomes[1]).toEqual([
-      { disposition: 'deduped', verdict: 'duplicate-of', id: 'a', edges: [] },
-      {
-        disposition: 'written',
-        verdict: 'new',
-        id: 'd',
-        edges: ['knowledge/d->knowledge/a', 'knowledge/d->knowledge/a']
-      }
-    ]);
-    // Re-ingesting the current version's body is an exact duplicate of that version.
-    expect(outcomes[4]).toEqual([
-      { disposition: 'deduped', verdict: 'duplicate-of', id: expect.stringMatching(/^f1-v\d+$/), edges: [] }
-    ]);
-    expect(outcomes[5]).toEqual([
-      { disposition: 'written', verdict: 'new', id: 'shared', edges: [] },
-      { disposition: 'written', verdict: 'new', id: 'other', edges: [] },
-      {
-        disposition: 'written',
-        verdict: 'new',
-        id: 'shared',
-        edges: ['knowledge/shared->conversations/other']
-      }
-    ]);
-    expect(outcomes[6]).toEqual([
-      {
-        disposition: 'written',
-        verdict: 'new',
-        id: 'shared',
-        edges: ['conversations/shared->knowledge/shared']
-      }
-    ]);
-    expect(outcomes[7]).toEqual({
-      failed: expect.stringMatching(/'knowledge\/b' -rel-> 'knowledge\/d' would create a cycle/)
-    });
-    expect(outcomes[8]).toEqual({
-      failed: expect.stringMatching(/'knowledge\/y' -rel-> 'knowledge\/x' would create a cycle/)
-    });
-    expect(outcomes[9]).toEqual([
-      { disposition: 'deduped', verdict: 'duplicate-of', id: 'a', edges: [] },
-      { disposition: 'written', verdict: 'new', id: 'g', edges: ['knowledge/g->knowledge/a'] }
-    ]);
   });
 
   test('a pass that only plans and is rejected reads and lists nothing', async () => {
     const root = newRoot();
-    const store = open(root.root, () => 1);
+    const store = open(root.root);
     const orch = scripted(store);
-    for (const item of SEQUENCE.slice(0, 2)) {
-      (await orch.ingestItem(item)).orThrow();
-    }
+    (
+      await orch.ingestItem({
+        id: 'seed',
+        content: { candidates: [candidate(noteKind, 'a', 'apple')], edges: [] }
+      })
+    ).orThrow();
+    (
+      await orch.ingestItem({
+        id: 'seed2',
+        content: { candidates: [candidate(noteKind, 'b', 'banana')], edges: [edge(k('b'), k('a'))] }
+      })
+    ).orThrow();
     root.reset();
-    expect(await orch.ingestItem(SEQUENCE[7])).toFailWith(/would create a cycle/);
+    expect(
+      await orch.ingestItem({
+        id: 'close',
+        content: { candidates: [candidate(noteKind, 'a', 'apple 2')], edges: [edge(k('a'), k('b'))] }
+      })
+    ).toFailWith(/would create a cycle/);
     expect(root.counts).toMatchObject({ listings: 0, reads: 0 });
   });
 });
@@ -406,8 +439,7 @@ describe('ingest cycle guard over the snapshot', () => {
   let store: FileTreeMemoryStore;
 
   beforeEach(async () => {
-    const root = countedRoot('memory');
-    store = open(root.root, () => 1);
+    store = open(countedRoot('memory').root);
     // a -> b -> c -> d, as the records' own stored links.
     const orch = scripted(store);
     for (const [id, to] of [
@@ -432,6 +464,18 @@ describe('ingest cycle guard over the snapshot', () => {
     ).toFailWith(
       /ingest 'close': ingest cycle guard: edge 'knowledge\/d' -rel-> 'knowledge\/a' would create a cycle/
     );
+  });
+
+  test('rejects a cycle within one item’s proposals only', async () => {
+    expect(
+      await scripted(store).ingestItem({
+        id: 'pair',
+        content: {
+          candidates: [candidate(noteKind, 'x', 'ex'), candidate(noteKind, 'y', 'why')],
+          edges: [edge(k('x'), k('y')), edge(k('y'), k('x'))]
+        }
+      })
+    ).toFailWith(/'knowledge\/y' -rel-> 'knowledge\/x' would create a cycle/);
   });
 
   test('accepts an edge off the end of the chain', async () => {
@@ -462,16 +506,7 @@ describe('ingest cycle guard over the snapshot', () => {
   });
 
   test('a stem shared across scopes is two nodes, not one', async () => {
-    // knowledge/a -> conversations/a would be a self-loop if the guard keyed on the stem alone.
-    expect(
-      await scripted(store).ingestItem({
-        id: 'cross',
-        content: {
-          candidates: [candidate(ltmKind, 'a', 'turn a'), candidate(noteKind, 'a', 'a again')],
-          edges: [edge(c('a'), k('a')), edge(k('a'), c('zz'))]
-        }
-      })
-    ).toFailWith(/resolves to neither/);
+    // conversations/a -> knowledge/a would be a self-loop if the guard keyed on the stem alone.
     expect(
       await scripted(store).ingestItem({
         id: 'cross',
@@ -482,91 +517,163 @@ describe('ingest cycle guard over the snapshot', () => {
 });
 
 describe('ingest layer-2 over the snapshot', () => {
-  function snapshotStore(
-    entries: ReadonlyArray<IIndexedMemoryEntry>,
-    resolve: IMemoryStore['resolveRecord']
-  ): IMemoryStore {
-    const index = EntrySnapshotIndex.create().orThrow();
-    index.rebuild(entries.map((entry) => keyedMemoryEntry(entry, 'not apple'))).orThrow();
-    const real = open(countedRoot('memory').root, () => 1);
-    return Object.assign(Object.create(real) as IMemoryStore, {
-      openEntrySnapshot: (): Result<IMemoryEntrySnapshot> => succeed(index.open()),
-      resolveRecord: resolve
-    });
+  const near: IEdgeTarget = k('near');
+  const vector = (body: unknown): Float32Array =>
+    Float32Array.from(String(body).startsWith('apple') ? [1, 0] : [0, 1]);
+  const embed: MemoryEmbedder = (record) => Promise.resolve(succeed(vector(record.body)));
+
+  interface ILayer2Fixture {
+    readonly real: FileTreeMemoryStore;
+    readonly vectorIndex: InMemoryCosineIndex;
+    readonly nearSeq: number;
+    readonly nearRecord: IMemoryRecord<unknown>;
   }
 
-  const target: IIndexedMemoryEntry = {
-    scope: knowledge,
-    envelope: {
-      id: 'near' as MemoryId,
-      entityId: 'near' as EntityId,
-      kind: noteKind,
-      tags: [],
-      links: [],
-      created: 0,
-      updated: 0,
-      seq: 1,
-      contentHash: '',
-      provenance: { source: 'agent' }
-    }
-  };
-
-  async function similar(store: IMemoryStore, resolved: string[]): Promise<Result<IIngestItemResult>> {
+  /**
+   * A store holding the neighbour `near`. With `staleVectors`, the vector index is one the store
+   * does not maintain, so it keeps returning `near` after the store deletes it.
+   */
+  async function fixture(staleVectors: boolean = false): Promise<ILayer2Fixture> {
     const vectorIndex = InMemoryCosineIndex.create().orThrow();
-    (await vectorIndex.add(k('near'), Float32Array.from([1, 0]))).orThrow();
+    const real = open(
+      countedRoot('memory').root,
+      staleVectors ? {} : { clock: (): number => 1, vectorIndex, embed }
+    );
+    if (staleVectors) {
+      (await vectorIndex.add(near, vector('apple pie'))).orThrow();
+    }
+    const seeded = (
+      await scripted(real).ingestItem({
+        id: 's',
+        content: { candidates: [candidate(noteKind, 'near', 'apple pie')] }
+      })
+    ).orThrow();
+    const stored: IMemoryRecord<unknown> | undefined = seeded.records[0].record;
+    if (stored === undefined) {
+      throw new Error('fixture: the neighbour was not written');
+    }
+    return { real, vectorIndex, nearSeq: stored.envelope.seq, nearRecord: stored };
+  }
+
+  function layer2(
+    store: IMemoryStore,
+    vectorIndex: IVectorIndex,
+    candidates: ReadonlyArray<ICandidateRecord>,
+    resolve: (hits: ReadonlyArray<IEdgeTarget>) => Promise<ResolutionVerdict>
+  ): Promise<Result<IIngestItemResult>> {
     return MemoryIngestOrchestrator.create({
       store,
       registry: registry(),
       codecs,
       classifier: { classify: () => Promise.resolve(succeed({ kind: noteKind })) },
-      extractor: { extract: () => Promise.resolve(succeed([candidate(noteKind, 'cand', 'apple')])) },
+      extractor: { extract: () => Promise.resolve(succeed(candidates)) },
       relationExtractor: { relate: () => Promise.resolve(succeed([])) },
       vectorIndex,
-      embed: () => Promise.resolve(succeed(Float32Array.from([1, 0]))),
+      embed,
       entityResolver: {
-        resolve: (__c, hits) => {
-          resolved.push(...hits.map((h) => h.target.id));
-          return Promise.resolve(succeed({ verdict: 'new' }));
-        }
+        resolve: async (__c, hits) => succeed(await resolve(hits.map((h) => h.target)))
       }
     })
       .orThrow()
       .ingestItem({ id: 'i', content: 'x' });
   }
 
-  test('a hit whose record cannot be read fails the item with the hit named', async () => {
-    const store = snapshotStore([target], () => fail('disk fault'));
-    expect(await similar(store, [])).toFailWith(/similarity candidate 'knowledge\/near': disk fault/);
+  test('a neighbour a host hook rewrote is a conflict for a later candidate, and is not shown', async () => {
+    const { real, vectorIndex, nearSeq, nearRecord } = await fixture();
+    let calls: number = 0;
+    let movedTo: number = 0;
+    const result = await layer2(
+      real,
+      vectorIndex,
+      [candidate(noteKind, 'cand-a', 'apple tart'), candidate(noteKind, 'cand-b', 'apple crumble')],
+      async (hits) => {
+        calls++;
+        expect(hits).toEqual([near]);
+        // The first candidate's resolver rewrites the neighbour inside this same item.
+        movedTo = (await real.put({ envelope: nearRecord.envelope, body: 'apple pie, revised' })).orThrow()
+          .envelope.seq;
+        return { verdict: 'new' };
+      }
+    );
+    expect(result).toSucceedAndSatisfy((r: IIngestItemResult) => {
+      expect(r.records[0]).toMatchObject({ disposition: 'written', id: 'cand-a' });
+      expect(r.records[1]).toMatchObject({
+        disposition: 'conflict',
+        id: 'near',
+        conflict: { code: 'conflict', expected: nearSeq, current: movedTo }
+      });
+      expect(r.records[1].record).toBeUndefined();
+    });
+    expect(calls).toBe(1);
+    expect(await real.get(noteKind, 'cand-b' as EntityId)).toSucceedWith(undefined);
   });
 
-  test('a hit whose record has gone since the snapshot is not offered to the resolver', async () => {
-    const resolved: string[] = [];
-    const store = snapshotStore([target], () => succeed(undefined));
-    expect(await similar(store, resolved)).toSucceedAndSatisfy((r: IIngestItemResult) =>
-      expect(r.records[0].disposition).toBe('written')
+  test('a neighbour a host hook deleted is a conflict for a later candidate', async () => {
+    const { real, vectorIndex, nearSeq } = await fixture(true);
+    let calls: number = 0;
+    const result = await layer2(
+      real,
+      vectorIndex,
+      [candidate(noteKind, 'cand-a', 'apple tart'), candidate(noteKind, 'cand-b', 'apple crumble')],
+      async () => {
+        calls++;
+        (await real.delete(noteKind, 'near' as EntityId)).orThrow();
+        return { verdict: 'new' };
+      }
     );
-    expect(resolved).toEqual([]);
+    expect(result).toSucceedAndSatisfy((r: IIngestItemResult) => {
+      expect(r.records.map((x) => x.disposition)).toEqual(['written', 'conflict']);
+      expect(r.records[1].conflict).toEqual({ code: 'conflict', expected: nearSeq, current: 'absent' });
+    });
+    expect(calls).toBe(1);
+  });
+
+  test('a neighbour whose record cannot be read fails the item with the neighbour named', async () => {
+    const { real, vectorIndex } = await fixture();
+    const store = new DelegatingStore(real, { resolveRecord: () => fail('disk fault') });
+    expect(
+      await layer2(store, vectorIndex, [candidate(noteKind, 'cand', 'apple tart')], async () => ({
+        verdict: 'new'
+      }))
+    ).toFailWith(/similarity candidate 'knowledge\/near': disk fault/);
   });
 
   test('a hit the snapshot does not hold is not offered to the resolver', async () => {
-    const resolved: string[] = [];
+    const { real, vectorIndex } = await fixture();
+    const empty = EntrySnapshotIndex.create().orThrow();
+    const store = new DelegatingStore(real, { openEntrySnapshot: () => succeed(empty.open()) });
+    let calls: number = 0;
     expect(
-      await similar(
-        snapshotStore([], () => fail('not called')),
-        resolved
-      )
+      await layer2(store, vectorIndex, [candidate(noteKind, 'cand', 'apple tart')], async () => {
+        calls++;
+        return { verdict: 'new' };
+      })
     ).toSucceed();
-    expect(resolved).toEqual([]);
+    expect(calls).toBe(0);
   });
 });
 
-describe('ingest layer-1 over the snapshot', () => {
+describe('ingest codec agreement with the store', () => {
+  test('a candidate the orchestrator and the store place in different scopes fails loudly', async () => {
+    // The store files notes as conversations; the orchestrator's codec says knowledge.
+    const store = open(countedRoot('memory').root, {
+      codecs: new Map<Kind, IIdentityCodec>([[noteKind, new LtmIdentityCodec()]])
+    });
+    expect(
+      await scripted(store).ingestItem({
+        id: 'i',
+        content: { candidates: [candidate(noteKind, 'a', 'apple')] }
+      })
+    ).toFailWith(
+      /ingest 'i': codec for kind 'note' places 'a' in scope 'knowledge', but the store places it in 'conversations'/
+    );
+  });
+
   test("a snapshot entry the orchestrator's codec places in another scope is not in the cohort", async () => {
-    // The orchestrator's fact codec puts 'f-other' under facts/entities/f-other, not where this
-    // (deliberately inconsistent) snapshot files it, so it cannot deduplicate a candidate there.
-    const scope: MemoryScopeKey = 'facts/entities/f1' as MemoryScopeKey;
+    // A deliberately inconsistent snapshot: it files 'f-other' under f1's entity scope, where the
+    // orchestrator's codec would never put it, so it cannot deduplicate a candidate there.
     const misfiled: IIndexedMemoryEntry = {
-      scope,
+      scope: 'facts/entities/f1' as MemoryScopeKey,
       envelope: {
         id: 'v1' as MemoryId,
         entityId: 'f-other' as EntityId,
@@ -583,9 +690,8 @@ describe('ingest layer-1 over the snapshot', () => {
     };
     const index = EntrySnapshotIndex.create().orThrow();
     index.rebuild([keyedMemoryEntry(misfiled, 'same body')]).orThrow();
-    const real = open(countedRoot('memory').root, () => 1);
-    const store: IMemoryStore = Object.assign(Object.create(real) as IMemoryStore, {
-      openEntrySnapshot: (): Result<IMemoryEntrySnapshot> => succeed(index.open())
+    const store = new DelegatingStore(open(countedRoot('memory').root), {
+      openEntrySnapshot: () => succeed(index.open())
     });
     expect(
       await scripted(store).ingestItem({

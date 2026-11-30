@@ -30,13 +30,14 @@ import { IBodyConverterRegistry } from '../converters';
 import {
   IMemoryEntrySnapshot,
   IMemoryStore,
+  IMemoryWriteConflict,
   IMemoryWriteFailure,
   MemoryWriteExpectation,
   MemoryWriteResult,
   exactBodyKey
 } from '../store';
 import { IIndexedMemoryEntry } from '../index';
-import { IVectorIndex, MemoryEmbedder } from '../vector';
+import { IVectorIndex, IVectorQueryHit, MemoryEmbedder } from '../vector';
 import { assertNoCyclesFrom } from './cycleGuard';
 import {
   IEntityResolver,
@@ -169,6 +170,33 @@ interface ISimilarityWiring {
   readonly embed: MemoryEmbedder;
 }
 
+/**
+ * A layer-2 neighbour that moved between the snapshot and the moment its record was read: rewritten
+ * or deleted, by another caller or by a host hook earlier in this same item. Showing the resolver its
+ * current body would let it judge one record and write under the precondition of another.
+ */
+interface ILayer2Conflict {
+  readonly verdict: 'layer2-conflict';
+  readonly target: IEdgeTarget;
+  readonly detail: IMemoryWriteConflict;
+}
+
+/** What stage 4 decides for one candidate: a verdict, or a neighbour that moved under it. */
+type Stage4Outcome = ResolutionVerdict | ILayer2Conflict;
+
+/** One layer-2 neighbour, read: its snapshot entry and the record it holds now (if any). */
+interface ILayer2Read {
+  readonly hit: IVectorQueryHit;
+  readonly entry: IIndexedMemoryEntry;
+  readonly record: IMemoryRecord<unknown> | undefined;
+}
+
+/** Stages 3b-5's output: every candidate's plan and the validated, cycle-guarded edges. */
+interface IPlannedItem {
+  readonly plans: ReadonlyArray<ICandidatePlan>;
+  readonly edges: ReadonlyArray<ICandidateEdge>;
+}
+
 /** Internal per-candidate plan threaded through the pipeline. */
 interface ICandidatePlan {
   readonly candidate: ICandidateRecord;
@@ -198,6 +226,11 @@ interface ICandidatePlan {
    * write to the target since the snapshot is a `conflict` rather than a silent overwrite.
    */
   readonly mergeExpected?: MemoryWriteExpectation;
+  /**
+   * Set when a layer-2 neighbour moved before it could be shown to the resolver: the candidate is
+   * reported as a `conflict` against that neighbour and not written.
+   */
+  readonly layer2Conflict?: ILayer2Conflict;
 }
 
 /**
@@ -306,7 +339,7 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
       return fail(`ingest '${item.id}': failed to snapshot store: ${opened.message}`);
     }
     const snapshot: IMemoryEntrySnapshot = opened.value;
-    let planned: Result<{ plans: ReadonlyArray<ICandidatePlan>; edges: ReadonlyArray<ICandidateEdge> }>;
+    let planned: Result<IPlannedItem>;
     try {
       planned = await this._planAndRelate(item, candidates, snapshot);
     } finally {
@@ -334,7 +367,7 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     item: IIngestItem,
     candidates: ReadonlyArray<ICandidateRecord>,
     snapshot: IMemoryEntrySnapshot
-  ): Promise<Result<{ plans: ReadonlyArray<ICandidatePlan>; edges: ReadonlyArray<ICandidateEdge> }>> {
+  ): Promise<Result<IPlannedItem>> {
     const scopable: Result<true> = this._requireStoredKindsScopable(snapshot);
     if (scopable.isFailure()) {
       return fail(`ingest '${item.id}': ${scopable.message}`);
@@ -351,7 +384,11 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     }
 
     // Stage 5: relate over the writable candidates, validate + cycle-guard.
-    const writablePlans: ICandidatePlan[] = plans.filter((plan) => plan.verdict.verdict !== 'duplicate-of');
+    // A collapsed duplicate and a layer-2 conflict are both left unwritten, so neither is offered
+    // to the relation extractor as an edge source or accepted as an edge target.
+    const writablePlans: ICandidatePlan[] = plans.filter(
+      (plan) => plan.verdict.verdict !== 'duplicate-of' && plan.layer2Conflict === undefined
+    );
     return (
       await this._relate(item, writablePlans, MemoryIngestOrchestrator._collapseRedirects(plans), snapshot)
     ).onSuccess((edges) => succeed({ plans, edges }));
@@ -374,14 +411,38 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     }
     const body: string = bodyResult.value;
 
-    const addrResult: Result<IIdentityCodecResult> = this._resolveAddress(candidate.envelope.entityId, kind);
+    const addrResult: Result<IIdentityCodecResult> = this._resolveAddress(
+      candidate.envelope.entityId,
+      kind
+    ).onSuccess((addr) => this._requireStoreAgrees(kind, candidate.envelope.entityId, addr));
     if (addrResult.isFailure()) {
       return fail(`ingest '${item.id}': ${addrResult.message}`);
     }
     const addr: IIdentityCodecResult = addrResult.value;
 
-    return (await this._resolveVerdict(candidate, kind, body, addr, snapshot)).onSuccess((verdict) =>
-      this._planFromVerdict(item, candidate, addr, verdict, snapshot)
+    return (await this._resolveVerdict(candidate, kind, body, addr, snapshot)).onSuccess((outcome) =>
+      outcome.verdict === 'layer2-conflict'
+        ? MemoryIngestOrchestrator._conflictPlan(candidate, addr, outcome)
+        : this._planFromVerdict(item, candidate, addr, outcome, snapshot)
+    );
+  }
+
+  /** The plan for a candidate whose layer-2 neighbour moved: reported, never written. */
+  private static _conflictPlan(
+    candidate: ICandidateRecord,
+    addr: IIdentityCodecResult,
+    conflict: ILayer2Conflict
+  ): Result<ICandidatePlan> {
+    return Convert.memoryId.convert(addr.idStem).onSuccess((refId) =>
+      succeed({
+        candidate,
+        writeAddress: addr,
+        writeEntityId: candidate.envelope.entityId,
+        refId,
+        refTarget: { scope: addr.scope, id: refId },
+        verdict: { verdict: 'new' },
+        layer2Conflict: conflict
+      })
     );
   }
 
@@ -506,17 +567,20 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     body: string,
     addr: IIdentityCodecResult,
     snapshot: IMemoryEntrySnapshot
-  ): Promise<Result<ResolutionVerdict>> {
+  ): Promise<Result<Stage4Outcome>> {
     return this._findExactMatch(kind, body, addr, snapshot).thenOnSuccess(async (matchId) => {
       if (matchId !== undefined) {
         // The exact-match cohort is filtered to `addr.scope`, so the match lives
         // under that scope — its scope-qualified target is `(addr.scope, matchId)`.
-        return succeed({ verdict: 'duplicate-of', target: { scope: addr.scope, id: matchId } });
+        return succeed<Stage4Outcome>({
+          verdict: 'duplicate-of',
+          target: { scope: addr.scope, id: matchId }
+        });
       }
       const layer2: ISimilarityWiring | undefined = this._similarity;
       if (layer2 === undefined) {
         // No layer-2: exact-only fall-back (the deterministic-identity host path).
-        return succeed({ verdict: 'new' });
+        return succeed<Stage4Outcome>({ verdict: 'new' });
       }
       return this._resolveViaSimilarity(candidate, addr, body, layer2, snapshot);
     });
@@ -529,7 +593,7 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     body: string,
     wiring: ISimilarityWiring,
     snapshot: IMemoryEntrySnapshot
-  ): Promise<Result<ResolutionVerdict>> {
+  ): Promise<Result<Stage4Outcome>> {
     return MemoryIngestOrchestrator._provisionalRecord(candidate, addr.idStem, body).thenOnSuccess(
       (provisional) => this._resolveViaSimilarityEmbedded(candidate, addr, wiring, snapshot, provisional)
     );
@@ -542,7 +606,7 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     wiring: ISimilarityWiring,
     snapshot: IMemoryEntrySnapshot,
     provisional: IMemoryRecord<unknown>
-  ): Promise<Result<ResolutionVerdict>> {
+  ): Promise<Result<Stage4Outcome>> {
     const embedded: Result<Float32Array | undefined> = await this._capture(
       () => wiring.embed(provisional),
       `ingest '${candidate.envelope.entityId}': embed candidate`
@@ -567,46 +631,66 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     if (queried.isFailure()) {
       return fail(queried.message);
     }
-    const similar: IEntityResolutionCandidate[] = [];
-    for (const hit of queried.value) {
-      // Skip below-threshold hits and the candidate's OWN scope-qualified address
-      // (a re-ingest of the same entity must not dedup against its prior version).
-      // Both the scope AND the id must match to be "self" — a same-stem record in
-      // another scope is a legitimate distinct neighbor. This field-equality is
-      // exactly equivalent to comparing `edgeTargetKey(hit.target)` against the
-      // candidate's own key (edgeTargetKey is pure and injective on `(scope, id)`),
-      // so this one site reads the components directly rather than re-keying.
-      const isSelf: boolean = hit.target.scope === addr.scope && hit.target.id === addr.idStem;
-      if (hit.score < this._similarityThreshold || isSelf) {
-        continue;
-      }
-      const entry: IIndexedMemoryEntry | undefined = snapshot.get(hit.target);
-      if (entry === undefined) {
-        continue;
-      }
-      // The one place stage 4 reads a body: the resolver is handed whole records.
-      const read: Result<IMemoryRecord<unknown> | undefined> = this._store.resolveRecord(
-        entry.scope,
-        entry.envelope.id
+    // Skip below-threshold hits and the candidate's OWN scope-qualified address
+    // (a re-ingest of the same entity must not dedup against its prior version).
+    // Both the scope AND the id must match to be "self" — a same-stem record in
+    // another scope is a legitimate distinct neighbor. This field-equality is
+    // exactly equivalent to comparing `edgeTargetKey(hit.target)` against the
+    // candidate's own key (edgeTargetKey is pure and injective on `(scope, id)`).
+    const neighbours: ReadonlyArray<{ hit: IVectorQueryHit; entry: IIndexedMemoryEntry | undefined }> =
+      queried.value
+        .filter(
+          (hit) =>
+            hit.score >= this._similarityThreshold &&
+            !(hit.target.scope === addr.scope && hit.target.id === addr.idStem)
+        )
+        .map((hit) => ({ hit, entry: snapshot.get(hit.target) }));
+    // The one place stage 4 reads a body: the resolver is handed whole records. A hit the
+    // snapshot does not hold is not a record this pass reasons over, so it is not offered.
+    return mapResults(
+      neighbours
+        .filter((n): n is { hit: IVectorQueryHit; entry: IIndexedMemoryEntry } => n.entry !== undefined)
+        .map(({ hit, entry }) =>
+          this._store
+            .resolveRecord(entry.scope, entry.envelope.id)
+            .withErrorFormat(
+              (msg) =>
+                `ingest '${
+                  candidate.envelope.entityId
+                }': similarity candidate '${MemoryIngestOrchestrator._formatTarget(hit.target)}': ${msg}`
+            )
+            .onSuccess((record) => succeed<ILayer2Read>({ hit, entry, record }))
+        )
+    ).thenOnSuccess(async (reads) => {
+      // A neighbour rewritten or deleted since the snapshot — by another caller, or by a host hook
+      // earlier in this item — is a conflict for this candidate: the resolver would otherwise judge
+      // a body that disagrees with the precondition its verdict would be written under.
+      const moved: ILayer2Read | undefined = reads.find(
+        (r) => r.record === undefined || r.record.envelope.seq !== r.entry.envelope.seq
       );
-      if (read.isFailure()) {
-        return fail(
-          `ingest '${
-            candidate.envelope.entityId
-          }': similarity candidate '${MemoryIngestOrchestrator._formatTarget(hit.target)}': ${read.message}`
-        );
+      if (moved !== undefined) {
+        return succeed<Stage4Outcome>({
+          verdict: 'layer2-conflict',
+          target: moved.hit.target,
+          detail: {
+            code: 'conflict',
+            expected: moved.entry.envelope.seq,
+            current: moved.record?.envelope.seq ?? 'absent'
+          }
+        });
       }
-      if (read.value !== undefined) {
-        similar.push({ target: hit.target, record: read.value, score: hit.score });
+      // Every read holds its record here (a gone one was a conflict above); the guard only narrows.
+      const similar: ReadonlyArray<IEntityResolutionCandidate> = reads
+        .filter((r): r is ILayer2Read & { record: IMemoryRecord<unknown> } => r.record !== undefined)
+        .map((r) => ({ target: r.hit.target, record: r.record, score: r.hit.score }));
+      if (similar.length === 0) {
+        return succeed<Stage4Outcome>({ verdict: 'new' });
       }
-    }
-    if (similar.length === 0) {
-      return succeed({ verdict: 'new' });
-    }
-    return this._capture(
-      () => wiring.resolver.resolve(candidate, similar),
-      `ingest '${candidate.envelope.entityId}': resolve`
-    );
+      return this._capture<Stage4Outcome>(
+        () => wiring.resolver.resolve(candidate, similar),
+        `ingest '${candidate.envelope.entityId}': resolve`
+      );
+    });
   }
 
   /**
@@ -824,6 +908,17 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
   ): Promise<Result<IIngestedRecordResult>> {
     const refKey: string = edgeTargetKey(plan.refTarget);
     const myEdges: ReadonlyArray<ICandidateEdge> = allEdges.filter((e) => edgeTargetKey(e.source) === refKey);
+    if (plan.layer2Conflict !== undefined) {
+      // No write: a neighbour the resolver would have judged moved under it (see `ILayer2Conflict`).
+      return succeed({
+        candidate: plan.candidate,
+        resolution: plan.verdict,
+        disposition: 'conflict',
+        id: plan.layer2Conflict.target.id,
+        edges: myEdges,
+        conflict: plan.layer2Conflict.detail
+      });
+    }
     if (plan.verdict.verdict === 'duplicate-of') {
       // No write: the existing target satisfied the candidate. The target id is a
       // typed field of the narrowed `duplicate-of` verdict — no cast, no guard.
@@ -969,6 +1064,26 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
         })
       )
     ).onSuccess(() => succeed(deduped));
+  }
+
+  /**
+   * Require the store to place `entityId` in the scope this orchestrator's codec does. Every
+   * snapshot lookup is by the store's scope, so a disagreement would silently drop records out of the
+   * dedup cohort and the cycle graph; it fails loudly instead. A store that cannot resolve the kind
+   * at all is left to refuse the write itself.
+   */
+  private _requireStoreAgrees(
+    kind: Kind,
+    entityId: EntityId,
+    addr: IIdentityCodecResult
+  ): Result<IIdentityCodecResult> {
+    const stored: Result<IIdentityCodecResult> = this._store.resolveIdentity(kind, entityId);
+    return stored.isSuccess() && stored.value.scope !== addr.scope
+      ? fail(
+          `codec for kind '${kind}' places '${entityId}' in scope '${addr.scope}', ` +
+            `but the store places it in '${stored.value.scope}'`
+        )
+      : succeed(addr);
   }
 
   /** Resolve a `(kind, entityId)` to its storage address via the registered codec. */

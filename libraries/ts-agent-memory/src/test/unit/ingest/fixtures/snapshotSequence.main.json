@@ -1,0 +1,151 @@
+{
+  "comment": "Produced on origin/main at bdc629ed1 (before agent-memory-ingest-snapshot) by replaying snapshotSequence.json, identical on the in-memory and filesystem trees. tree maps each stored file to the first 16 hex chars of the sha256 of its contents. Do not edit by hand: if the branch disagrees, that is a behaviour change to report.",
+  "mainSha": "bdc629ed1",
+  "outcomes": [
+    [
+      {
+        "disposition": "written",
+        "verdict": "new",
+        "id": "a",
+        "edges": ["knowledge/a->knowledge/b"]
+      },
+      {
+        "disposition": "written",
+        "verdict": "new",
+        "id": "b",
+        "edges": []
+      }
+    ],
+    [
+      {
+        "disposition": "deduped",
+        "verdict": "duplicate-of",
+        "id": "a",
+        "edges": []
+      },
+      {
+        "disposition": "written",
+        "verdict": "new",
+        "id": "d",
+        "edges": ["knowledge/d->knowledge/a", "knowledge/d->knowledge/a"]
+      }
+    ],
+    [
+      {
+        "disposition": "written",
+        "verdict": "new",
+        "id": "f1-v4",
+        "edges": []
+      }
+    ],
+    [
+      {
+        "disposition": "written",
+        "verdict": "new",
+        "id": "f1-v5",
+        "edges": []
+      },
+      {
+        "disposition": "written",
+        "verdict": "new",
+        "id": "f2-v6",
+        "edges": []
+      }
+    ],
+    [
+      {
+        "disposition": "deduped",
+        "verdict": "duplicate-of",
+        "id": "f1-v5",
+        "edges": []
+      }
+    ],
+    [
+      {
+        "disposition": "written",
+        "verdict": "new",
+        "id": "shared",
+        "edges": []
+      },
+      {
+        "disposition": "written",
+        "verdict": "new",
+        "id": "other",
+        "edges": []
+      },
+      {
+        "disposition": "written",
+        "verdict": "new",
+        "id": "shared",
+        "edges": ["knowledge/shared->conversations/other"]
+      }
+    ],
+    [
+      {
+        "disposition": "written",
+        "verdict": "new",
+        "id": "shared",
+        "edges": ["conversations/shared->knowledge/shared"]
+      }
+    ],
+    {
+      "failed": "ingest 'i8': ingest cycle guard: edge 'knowledge/b' -rel-> 'knowledge/d' would create a cycle"
+    },
+    {
+      "failed": "ingest 'i9': ingest cycle guard: edge 'knowledge/y' -rel-> 'knowledge/x' would create a cycle"
+    },
+    [
+      {
+        "disposition": "deduped",
+        "verdict": "duplicate-of",
+        "id": "a",
+        "edges": []
+      },
+      {
+        "disposition": "written",
+        "verdict": "new",
+        "id": "g",
+        "edges": ["knowledge/g->knowledge/a"]
+      }
+    ],
+    [
+      {
+        "disposition": "merged",
+        "verdict": "merge-into",
+        "id": "a",
+        "edges": []
+      }
+    ],
+    [
+      {
+        "disposition": "written",
+        "verdict": "supersede",
+        "id": "bread",
+        "edges": []
+      }
+    ],
+    [
+      {
+        "disposition": "written",
+        "verdict": "new",
+        "id": "f1-v14",
+        "edges": []
+      }
+    ]
+  ],
+  "tree": {
+    "conversations/other.md": "186e03cac7e504c2",
+    "conversations/shared.md": "0e575d011ffba643",
+    "facts/entities/f1/f1-v14.md": "fe6e85a3eb2b97a6",
+    "facts/entities/f1/f1-v4.md": "5cdd9247fc8ac920",
+    "facts/entities/f1/f1-v5.md": "160d2b7af25dd12f",
+    "facts/entities/f2/f2-v6.md": "7151e3fa826292d4",
+    "knowledge/a.md": "7aaca583a58caa49",
+    "knowledge/b.md": "1c4ebe98b25c12a4",
+    "knowledge/bread.md": "d800390858ffa8db",
+    "knowledge/d.md": "62e6d872c6536484",
+    "knowledge/g.md": "c92408a1eb9e42a7",
+    "knowledge/shared.md": "f36a0280b374009c",
+    "memory-store.seq.a.json": "3edd78455e4479d1"
+  }
+}

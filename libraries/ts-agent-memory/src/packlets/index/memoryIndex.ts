@@ -187,6 +187,18 @@ export interface IMemoryIndex {
    * them straight back in as further traversal seeds.
    */
   backlinks(target: IEdgeTarget): ReadonlyArray<IEdgeTarget>;
+
+  /**
+   * Every entry in `scope`, in the same relative order `entries()` returns them.
+   *
+   * @remarks
+   * Optional. The store's write path selects by scope — content-hash dedup, the admission cohort,
+   * a versioned entity's history — and asks this when it is present, so a write costs the size of
+   * its scope rather than of the vault. When it is absent the store filters `entries()` instead,
+   * with identical results. An implementation is bound by the same conformance rule as `entries()`:
+   * the entries it returns are exactly `entries()` restricted to `scope`.
+   */
+  entriesInScope?(scope: MemoryScopeKey): ReadonlyArray<IIndexedMemoryEntry>;
 }
 
 /**
@@ -204,6 +216,7 @@ export class MemoryIndex implements IMemoryIndex {
   private readonly _byKey: Map<string, IIndexedMemoryEntry>;
   /** kind → set of composite keys. */
   private readonly _byKind: Map<Kind, Set<string>>;
+  private readonly _byScope: Map<MemoryScopeKey, Set<string>>;
   /** tag → set of composite keys. */
   private readonly _byTag: Map<Tag, Set<string>>;
   /**
@@ -220,6 +233,7 @@ export class MemoryIndex implements IMemoryIndex {
   private constructor() {
     this._byKey = new Map<string, IIndexedMemoryEntry>();
     this._byKind = new Map<Kind, Set<string>>();
+    this._byScope = new Map<MemoryScopeKey, Set<string>>();
     this._byTag = new Map<Tag, Set<string>>();
     this._backlinks = new Map<string, Map<string, IEdgeTarget>>();
   }
@@ -243,6 +257,7 @@ export class MemoryIndex implements IMemoryIndex {
   public rebuild(entries: ReadonlyArray<IIndexedMemoryEntry>): Result<number> {
     this._byKey.clear();
     this._byKind.clear();
+    this._byScope.clear();
     this._byTag.clear();
     this._backlinks.clear();
     for (const entry of entries) {
@@ -306,6 +321,13 @@ export class MemoryIndex implements IMemoryIndex {
    * most-recently-updated first (with a `seq` tiebreak so equal-`updated`
    * records sort deterministically).
    */
+  /** {@inheritDoc IMemoryIndex.entriesInScope} */
+  public entriesInScope(scope: MemoryScopeKey): ReadonlyArray<IIndexedMemoryEntry> {
+    // A set keeps insertion order, and `_add` / `_remove` move a key in it exactly when they move
+    // it in `_byKey`, so this is `entries()` restricted to the scope, in `entries()` order.
+    return MemoryIndex._resolve(this._byKey, this._byScope.get(scope) ?? EMPTY_KEY_SET);
+  }
+
   private _recencyOrdered(keys: Iterable<string>): ReadonlyArray<IIndexedMemoryEntry> {
     return MemoryIndex._resolve(this._byKey, keys).sort((a, b) => {
       const byUpdated: number = b.envelope.updated - a.envelope.updated;
@@ -370,6 +392,7 @@ export class MemoryIndex implements IMemoryIndex {
     const envelope: IMemoryEnvelope = entry.envelope;
     this._byKey.set(key, entry);
     this._addToSetMap(this._byKind, envelope.kind, key);
+    this._addToSetMap(this._byScope, entry.scope, key);
     for (const tag of envelope.tags) {
       this._addToSetMap(this._byTag, tag, key);
     }
@@ -387,6 +410,7 @@ export class MemoryIndex implements IMemoryIndex {
     const envelope: IMemoryEnvelope = entry.envelope;
     this._byKey.delete(key);
     this._removeFromSetMap(this._byKind, envelope.kind, key);
+    this._removeFromSetMap(this._byScope, entry.scope, key);
     for (const tag of envelope.tags) {
       this._removeFromSetMap(this._byTag, tag, key);
     }

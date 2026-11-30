@@ -550,6 +550,7 @@ export interface IMemoryIndex {
     byRecency(): ReadonlyArray<IIndexedMemoryEntry>;
     byTag(tag: Tag): ReadonlyArray<IIndexedMemoryEntry>;
     entries(): ReadonlyArray<IIndexedMemoryEntry>;
+    entriesInScope?(scope: MemoryScopeKey): ReadonlyArray<IIndexedMemoryEntry>;
     get(target: IEdgeTarget): IIndexedMemoryEntry | undefined;
     patch(op: MemoryIndexPatchOp, entry: IIndexedMemoryRecord): Result<IIndexedMemoryRecord>;
     rebuild(entries: ReadonlyArray<IIndexedMemoryEntry>): Result<number>;
@@ -1074,6 +1075,7 @@ export class MemoryIndex implements IMemoryIndex {
     byTag(tag: Tag): ReadonlyArray<IIndexedMemoryEntry>;
     static create(): Result<MemoryIndex>;
     entries(): ReadonlyArray<IIndexedMemoryEntry>;
+    entriesInScope(scope: MemoryScopeKey): ReadonlyArray<IIndexedMemoryEntry>;
     get(target: IEdgeTarget): IIndexedMemoryEntry | undefined;
     patch(op: MemoryIndexPatchOp, entry: IIndexedMemoryRecord): Result<IIndexedMemoryRecord>;
     rebuild(entries: ReadonlyArray<IIndexedMemoryEntry>): Result<number>;

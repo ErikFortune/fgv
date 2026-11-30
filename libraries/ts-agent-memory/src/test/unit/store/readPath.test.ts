@@ -14,11 +14,18 @@
 import '@fgv/ts-utils-jest';
 import fs from 'fs';
 import path from 'path';
-import { Converters } from '@fgv/ts-utils';
+import { Converters, Result } from '@fgv/ts-utils';
 import {
   BodyConverterRegistry,
   EntityId,
   FileTreeMemoryStore,
+  IEdgeTarget,
+  IIndexedMemoryEntry,
+  IIndexedMemoryRecord,
+  IMemoryIndex,
+  MemoryIndex,
+  MemoryIndexPatchOp,
+  Tag,
   IIdentityCodec,
   IMemoryRecord,
   IWritePolicy,
@@ -61,7 +68,47 @@ function record(kind: Kind, id: string, body: string): IMemoryRecord<unknown> {
 
 let clockValue: number = 1;
 
-function open(root: ICountedRoot, opts: { turnCap?: number; rank?: boolean } = {}): FileTreeMemoryStore {
+/** The default index, counting `entries()` calls: a write's selections should never make one. */
+class EntriesCountingIndex implements IMemoryIndex {
+  public entriesCalls: number = 0;
+  private readonly _inner: MemoryIndex = MemoryIndex.create().orThrow();
+  public rebuild(entries: ReadonlyArray<IIndexedMemoryEntry>): Result<number> {
+    return this._inner.rebuild(entries);
+  }
+  public patch(op: MemoryIndexPatchOp, entry: IIndexedMemoryRecord): Result<IIndexedMemoryRecord> {
+    return this._inner.patch(op, entry);
+  }
+  public entries(): ReadonlyArray<IIndexedMemoryEntry> {
+    this.entriesCalls++;
+    return this._inner.entries();
+  }
+  public get(target: IEdgeTarget): IIndexedMemoryEntry | undefined {
+    return this._inner.get(target);
+  }
+  public byKind(kind: Kind): ReadonlyArray<IIndexedMemoryEntry> {
+    return this._inner.byKind(kind);
+  }
+  public byTag(tag: Tag): ReadonlyArray<IIndexedMemoryEntry> {
+    return this._inner.byTag(tag);
+  }
+  public byRecency(): ReadonlyArray<IIndexedMemoryEntry> {
+    return this._inner.byRecency();
+  }
+  public byRank(): ReadonlyArray<IIndexedMemoryEntry> {
+    return this._inner.byRank();
+  }
+  public backlinks(target: IEdgeTarget): ReadonlyArray<IEdgeTarget> {
+    return this._inner.backlinks(target);
+  }
+  public entriesInScope(scope: MemoryScopeKey): ReadonlyArray<IIndexedMemoryEntry> {
+    return this._inner.entriesInScope(scope);
+  }
+}
+
+function open(
+  root: ICountedRoot,
+  opts: { turnCap?: number; rank?: boolean; index?: IMemoryIndex } = {}
+): FileTreeMemoryStore {
   const registry = BodyConverterRegistry.create().orThrow();
   for (const kind of [noteKind, factKind, turnKind]) {
     registry.register(kind, Converters.string);
@@ -84,6 +131,7 @@ function open(root: ICountedRoot, opts: { turnCap?: number; rank?: boolean } = {
     codecs,
     writePolicies,
     rankProjectors,
+    index: opts.index,
     clock: () => clockValue++
   }).orThrow();
 }
@@ -303,5 +351,51 @@ describe('record read path — a directory item without getChild', () => {
     expect(root.counts.listings).toBeGreaterThan(0);
     store.dispose();
     root.cleanup();
+  });
+});
+
+describe('store write path — selections by scope, not by vault', () => {
+  let root: ICountedRoot;
+  let index: EntriesCountingIndex;
+  let store: FileTreeMemoryStore;
+
+  beforeEach(async () => {
+    root = countedRoot('memory');
+    (await seeded(root)).dispose();
+    index = new EntriesCountingIndex();
+    store = open(root, { index, turnCap: SIBLINGS + 10 });
+    index.entriesCalls = 0;
+  });
+
+  afterEach(() => {
+    store.dispose();
+    root.cleanup();
+  });
+
+  test('a content-deduplicated put scans only its scope', async () => {
+    expect(await store.put(record(noteKind, 'copy', 'note body 3'))).toSucceedAndSatisfy(
+      (r: IMemoryRecord<unknown>) => expect(r.envelope.id).toBe('note-3')
+    );
+    expect(index.entriesCalls).toBe(0);
+  });
+
+  test("a capped policy's cohort is selected by scope", async () => {
+    expect(await store.put(record(turnKind, 'turn-new', 'new turn'))).toSucceed();
+    expect(index.entriesCalls).toBe(0);
+  });
+
+  test("a versioned put selects the entity's history by scope", async () => {
+    expect(await store.put(record(factKind, 'fact-1', 'fact revised'))).toSucceed();
+    expect(index.entriesCalls).toBe(0);
+  });
+
+  test("a versioned get selects the entity's current version by scope", async () => {
+    expect(await store.get(factKind, 'fact-2' as EntityId)).toSucceed();
+    expect(index.entriesCalls).toBe(0);
+  });
+
+  test("a versioned delete selects the entity's history by scope", async () => {
+    expect(await store.delete(factKind, 'fact-4' as EntityId)).toSucceed();
+    expect(index.entriesCalls).toBe(0);
   });
 });

@@ -10,7 +10,6 @@ import {
   captureResult,
   fail,
   mapResults,
-  mapSuccess,
   succeed,
   succeedWithDetail
 } from '@fgv/ts-utils';
@@ -44,17 +43,11 @@ import {
 } from '../converters';
 import { VectorMaintenance } from './vectorMaintenance';
 import { IDerivedStateCoverage } from './coverage';
-import {
-  EntrySnapshotIndex,
-  IKeyedMemoryEntry,
-  IMemoryEntrySnapshot,
-  keyedMemoryEntry
-} from './entrySnapshot';
+import { EntrySnapshotIndex, IMemoryEntrySnapshot, keyedMemoryEntry } from './entrySnapshot';
 import { computeCoverage } from './storeCoverage';
 import { codecFor, resolveIdentity, verifyLoadedIdentity, verifyOccupantKind } from './storeIdentity';
 import {
   IScopeCoding,
-  decodeScopeDir,
   deleteRecordFile,
   findRecordFile,
   resolveScopeDir,
@@ -84,6 +77,7 @@ import {
   MemoryRecordErrorMode
 } from './openReport';
 import { StoreRootSession } from './storeRootSession';
+import { IOpenWalkContext, collectRecordEntries } from './storeOpenWalk';
 import { SeqHighWater } from './storeSeq';
 import { isMutableMetadataUnchanged, projectAsOf, projectMutablePatch } from './storeMerge';
 import {
@@ -100,9 +94,6 @@ import {
   settleWrite,
   validateExpectation
 } from './storeWriteCondition';
-
-/** The on-disk extension for a memory record file. */
-const MEMORY_FILE_EXTENSION: string = '.md';
 
 /**
  * Parameters for {@link FileTreeMemoryStore.create}.
@@ -1285,9 +1276,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
     // being generic over `IEnvelopeCarrier` exists for. Materializing every
     // version first (as this did) cost N file reads and N body validations to
     // return one record, and made that docstring false.
-    const current: IIndexedMemoryEntry | undefined = selectCurrentVersion(
-      this._index.entries().filter((entry) => entry.scope === scope)
-    );
+    const current: IIndexedMemoryEntry | undefined = selectCurrentVersion(this._entriesInScope(scope));
     if (current === undefined) {
       return succeed(undefined);
     }
@@ -1309,14 +1298,11 @@ export class FileTreeMemoryStore implements IMemoryStore {
     // reads only that entity's versions, never the vault. Bounded by the entity's
     // version count.
     return mapResults(
-      this._index
-        .entries()
-        .filter((entry) => entry.scope === scope)
-        .map((entry) =>
-          this._resolveRequired(entry).onSuccess((r) =>
-            verifyOccupantKind(expectedKind, scope, r.envelope.id, r)
-          )
+      this._entriesInScope(scope).map((entry) =>
+        this._resolveRequired(entry).onSuccess((r) =>
+          verifyOccupantKind(expectedKind, scope, r.envelope.id, r)
         )
+      )
     );
   }
 
@@ -1624,11 +1610,8 @@ export class FileTreeMemoryStore implements IMemoryStore {
     // Envelope-only selection; the cohort is per-(scope, kind) and bounded by the
     // cull cap, so materializing it is small by construction.
     return mapResults(
-      this._index
-        .entries()
-        .filter(
-          (entry) => entry.scope === scope && entry.envelope.kind === kind && entry.envelope.id !== idStem
-        )
+      this._entriesInScope(scope)
+        .filter((entry) => entry.envelope.kind === kind && entry.envelope.id !== idStem)
         .map((entry) => this._resolveRequired(entry))
     );
   }
@@ -1646,13 +1629,20 @@ export class FileTreeMemoryStore implements IMemoryStore {
     // The clearest win of the projection: the hash lives on the envelope, so this
     // scans envelopes and reads exactly ONE file — the match — where it used to
     // hold every body in the scope to look at one field.
-    const match: IIndexedMemoryEntry | undefined = this._index
-      .entries()
-      .find(
-        (entry) =>
-          entry.scope === scope && entry.envelope.contentHash === hash && entry.envelope.id !== excludeId
-      );
+    const match: IIndexedMemoryEntry | undefined = this._entriesInScope(scope).find(
+      (entry) => entry.envelope.contentHash === hash && entry.envelope.id !== excludeId
+    );
     return match === undefined ? succeed(undefined) : this._resolveRequired(match);
+  }
+
+  /**
+   * Every entry in `scope`, from the index's own scope lookup when it has one (the default
+   * `MemoryIndex` does) so a write's selections cost its scope, else by filtering `entries()`.
+   */
+  private _entriesInScope(scope: MemoryScopeKey): ReadonlyArray<IIndexedMemoryEntry> {
+    return (
+      this._index.entriesInScope?.(scope) ?? this._index.entries().filter((entry) => entry.scope === scope)
+    );
   }
 
   private _contentHash(kind: Kind, body: string, links: IMemoryEnvelope['links']): Result<string> {
@@ -1904,7 +1894,17 @@ export class FileTreeMemoryStore implements IMemoryStore {
    * site and logged at `warn`; the walk keeps every record that loaded.
    */
   private _initialIndex(onRecordError: MemoryRecordErrorMode): Result<true> {
-    return this._collectEntries(this._root, [], onRecordError).onSuccess((items) =>
+    const context: IOpenWalkContext = {
+      scopes: this._scopes,
+      registry: this._registry,
+      onRecordError,
+      verify: (scope, file, record) => this._verifyLoaded(scope, file, record),
+      skip: (skipped) => {
+        this._skippedRecords.push(skipped);
+        this._warnSwallowed(skipped.error);
+      }
+    };
+    return collectRecordEntries(this._root, [], context).onSuccess((items) =>
       this._index
         .rebuild(items.map((item) => item.entry))
         .onSuccess(() => this._snapshots.rebuild(items))
@@ -1915,85 +1915,5 @@ export class FileTreeMemoryStore implements IMemoryStore {
           return succeed(true);
         })
     );
-  }
-
-  /**
-   * Recursively collect every `.md` record under `dir`. A directory's scope is its
-   * path, decoded once — and only when it holds a record file, since an
-   * intermediate directory of an encoded layout need not decode to a scope.
-   */
-  private _collectEntries(
-    dir: FileTree.IFileTreeDirectoryItem,
-    scopeSegments: ReadonlyArray<string>,
-    onRecordError: MemoryRecordErrorMode
-  ): Result<ReadonlyArray<IKeyedMemoryEntry>> {
-    return dir.getChildren().onSuccess((children) => {
-      const dirPath: string = scopeSegments.join('/');
-      let scope: Result<MemoryScopeKey> | undefined;
-      const results: Result<ReadonlyArray<IKeyedMemoryEntry>>[] = children.map((child) => {
-        if (child.type === 'directory') {
-          return this._collectEntries(child, [...scopeSegments, child.name], onRecordError);
-        }
-        if (!child.name.endsWith(MEMORY_FILE_EXTENSION) || scopeSegments.length === 0) {
-          // Skip non-record files and any record-shaped file sitting at the root
-          // (records always live under at least one scope segment).
-          return succeed<ReadonlyArray<IKeyedMemoryEntry>>([]);
-        }
-        scope = scope ?? decodeScopeDir(this._scopes, dirPath);
-        return this._loadRecordFile(dirPath, scope, child, onRecordError);
-      });
-      // `'skip'` mode: keep every record that parsed, drop the ones that failed
-      // in a single pass (each failure is captured on `this._skippedRecords` and
-      // warn-logged at its site in `_loadRecordFile`). `.orDefault([])` covers
-      // the all-invalid-subtree edge where `mapSuccess` returns Failure because
-      // no element succeeded. `'fail'` mode: `mapResults` fails the whole open on
-      // any bad record — byte-identical to the historical load path.
-      if (onRecordError === 'skip') {
-        return succeed<ReadonlyArray<IKeyedMemoryEntry>>(mapSuccess(results).orDefault([]).flat());
-      }
-      return mapResults(results).onSuccess((perChild) =>
-        succeed<ReadonlyArray<IKeyedMemoryEntry>>(perChild.flat())
-      );
-    });
-  }
-
-  /**
-   * Load and verify one record file. On failure in `'skip'` mode, records the
-   * structured {@link ISkippedRecord} identity (path + scope + path-tagged
-   * error) and logs the skip at `warn`; the failure is still returned so the
-   * caller's `mapSuccess` drops it from the loaded set. In `'fail'` mode the
-   * failure passes through untouched so the historical error is byte-identical.
-   */
-  private _loadRecordFile(
-    dirPath: string,
-    scope: Result<MemoryScopeKey>,
-    child: FileTree.IFileTreeFileItem,
-    onRecordError: MemoryRecordErrorMode
-  ): Result<ReadonlyArray<IKeyedMemoryEntry>> {
-    // Parse → validate → PROJECT → discard, per file. The body is read and fully
-    // validated (which is what gives `onRecordError` its meaning), then dropped
-    // here rather than carried into the index. Peak body residency across the
-    // whole open is therefore ONE record, not N — which is the resident-memory
-    // moment this whole surface exists to fix, and it is why the projection had
-    // to reach `rebuild` and not just the read methods.
-    return scope
-      .onSuccess((decoded) =>
-        child
-          .getRawContents()
-          .onSuccess((raw) => parseMemoryFile(raw, this._registry))
-          .onSuccess((parsedRecord) => this._verifyLoaded(decoded, child, parsedRecord))
-          .onSuccess((verified) =>
-            succeed([keyedMemoryEntry({ scope: decoded, envelope: verified.envelope }, verified.body)])
-          )
-      )
-      .onFailure((message) => {
-        if (onRecordError === 'skip') {
-          const path: string = `${dirPath}/${child.name}`;
-          const error: string = `memory record '${path}': ${message}`;
-          this._skippedRecords.push({ path, scope: scope.orDefault(), error });
-          this._warnSwallowed(error);
-        }
-        return fail(message);
-      });
   }
 }
