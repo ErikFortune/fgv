@@ -44,4 +44,4 @@ keywords:
   - personaility#729
 relatedStreams:
   - { id: agent-memory-cas-write, relationship: 'merge-into conflict fencing reused by the neighbour check' }
-sourceHash: sha256:3042f06d4a66de55 # over brief.md + result.md
+sourceHash: sha256:827d2fb854336a34 # over brief.md + result.md
