@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@fgv/ts-json-base",
+      "comment": "FileTree directory items gain an optional getChild(name), and accessors an optional getChildItem(dirPath, name): exactly the item the listing would hold under that name, answered without listing (lstat on the filesystem, so a symbolic link stays hidden; a map lookup in memory).",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@fgv/ts-json-base"
+}

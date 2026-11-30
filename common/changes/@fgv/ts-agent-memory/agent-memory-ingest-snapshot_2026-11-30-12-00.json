@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@fgv/ts-agent-memory",
+      "comment": "BREAKING: IWritePolicy.admit receives the admission cohort on demand, as an AdmissionCohort thunk, so a policy that never calls it (LWW, an uncapped MemoryCapCullPolicy, TemporalVersionedPolicy, anything delegating to LWW) costs a write no sibling reads; IMemoryStore implementers add openEntrySnapshot(). Ingest no longer reads the whole vault per item: MemoryIngestOrchestrator reasons over an O(1) copy-on-write entry snapshot (exact-body key index, address and scope lookups) and the cycle guard walks reachability from the proposed edges (assertNoCyclesFrom). A record read looks up one name per path segment instead of listing directories, so it costs the same whatever the sibling count. New: EntrySnapshotIndex, IMemoryEntrySnapshot, exactBodyKey, keyedMemoryEntry; scopedAddressOf accepts any envelope carrier.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@fgv/ts-agent-memory"
+}

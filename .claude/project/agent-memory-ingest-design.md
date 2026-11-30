@@ -38,6 +38,13 @@ The store is snapshotted **once**, before stage 4. Resolution, edge validation, 
 all reason over that single pre-ingest snapshot, indexed by canonical scope-qualified address
 (`edgeTargetKey(scope, id)`) so a filename stem reused across scopes never aliases.
 
+The snapshot is `IMemoryStore.openEntrySnapshot()`: a copy-on-write view of the store's index, not
+a read of the vault. Opening it is O(1); its lookups (by address, by scope, by exact-body key) touch
+no file and keep answering as of the moment it was opened across every host hook stages 4 and 5
+await. It is released before stage 6, so none of the item's own writes can reach a check, and a
+concurrent writer's cannot either — which is why a `merge-into` still writes under the pre-ingest
+`seq`. Per-item cost is therefore independent of how many records the vault holds.
+
 ---
 
 ## §1 — Layer-1 exact dedup
@@ -183,7 +190,10 @@ Two deliberate limits:
 ## §4 — The write-time cycle guard
 
 `cycleGuard: 'reject'` (the default) enforces **global directed acyclicity** over the link graph:
-the union of every outbound edge already in the snapshot and every edge proposed by this pass. `'off'`
+the union of every outbound edge already in the snapshot and every edge proposed by this pass. It
+does not enumerate that union: for each proposed edge it walks reachability from the edge's target
+over the snapshot's stored `links` (`assertNoCyclesFrom`), so it visits only what the proposals can
+reach. `'off'`
 disables the constraint for deployments whose link graphs are legitimately cyclic (e.g. mutual
 associative links).
 
