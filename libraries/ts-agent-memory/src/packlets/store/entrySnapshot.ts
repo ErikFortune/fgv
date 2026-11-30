@@ -98,20 +98,26 @@ export interface IMemoryEntrySnapshot {
   release(): void;
 }
 
+/**
+ * The bodies of one `(scope, kind)`, by exact-body key; the key `undefined` holds the bodies that
+ * cannot be keyed. Most keys have a single member, so members are a small array rather than a set.
+ */
+type BodyGroup = Map<string | undefined, string[]>;
+
 /** One indexed record, as the snapshot index files it. */
 interface ISlot {
   readonly entry: IIndexedMemoryEntry;
-  readonly bucket: string;
   readonly exactBodyKey: string | undefined;
   readonly bodyType: string;
   /**
-   * The group sets this record is filed in — by scope, by kind, and by body key (or among the
-   * unkeyable) — held so removal needs no lookup. A set is dropped from its map only once empty,
-   * i.e. when its last member leaves, so no live slot ever holds a dropped set.
+   * Where this record is filed, held so removal needs no lookup: its scope's and kind's sets, its
+   * `(scope, kind)` body group, and its members array within that group. A container is dropped
+   * only once empty, i.e. when its last member leaves, so no live slot ever holds a dropped one.
    */
   readonly inScope: Set<string>;
   readonly inKind: Set<string>;
-  readonly inBody: Set<string>;
+  readonly bodyGroup: BodyGroup;
+  readonly bodyMembers: string[];
 }
 
 /**
@@ -124,10 +130,6 @@ interface IOpenView {
 
 function bucketOf(scope: MemoryScopeKey, kind: Kind): string {
   return `${scope}\0${kind}`;
-}
-
-function bodyBucketOf(bucket: string, key: string): string {
-  return `${bucket}\0${key}`;
 }
 
 /**
@@ -145,8 +147,7 @@ function bodyBucketOf(bucket: string, key: string): string {
 export class EntrySnapshotIndex {
   private readonly _slots: Map<string, ISlot> = new Map<string, ISlot>();
   private readonly _byScope: Map<MemoryScopeKey, Set<string>> = new Map<MemoryScopeKey, Set<string>>();
-  private readonly _byBody: Map<string, Set<string>> = new Map<string, Set<string>>();
-  private readonly _unkeyable: Map<string, Set<string>> = new Map<string, Set<string>>();
+  private readonly _byBody: Map<string, BodyGroup> = new Map<string, BodyGroup>();
   private readonly _byKind: Map<Kind, Set<string>> = new Map<Kind, Set<string>>();
   private readonly _open: Set<IOpenView> = new Set<IOpenView>();
 
@@ -202,17 +203,14 @@ export class EntrySnapshotIndex {
       get: (target) => this._at(view, edgeTargetKey(target))?.entry,
       inScope: (scope) => this._select(view, this._byScope.get(scope), (s) => s.entry.scope === scope),
       exactBody: (scope, kind, key) => {
-        const bucket: string = bucketOf(scope, kind);
+        const group: BodyGroup | undefined = this._byBody.get(bucketOf(scope, kind));
+        const filed = (s: ISlot): boolean => s.entry.scope === scope && s.entry.envelope.kind === kind;
         return {
-          matches: this._select(
-            view,
-            this._byBody.get(bodyBucketOf(bucket, key)),
-            (s) => s.bucket === bucket && s.exactBodyKey === key
-          ),
+          matches: this._select(view, group?.get(key), (s) => filed(s) && s.exactBodyKey === key),
           unkeyable: this._selectSlots(
             view,
-            this._unkeyable.get(bucket),
-            (s) => s.bucket === bucket && s.exactBodyKey === undefined
+            group?.get(undefined),
+            (s) => filed(s) && s.exactBodyKey === undefined
           ).map((s) => ({ entry: s.entry, bodyType: s.bodyType }))
         };
       },
@@ -276,17 +274,25 @@ export class EntrySnapshotIndex {
   private _add(item: IKeyedMemoryEntry): void {
     const key: string = EntrySnapshotIndex._keyOf(item.entry);
     const bucket: string = bucketOf(item.entry.scope, item.entry.envelope.kind);
+    let bodyGroup: BodyGroup | undefined = this._byBody.get(bucket);
+    if (bodyGroup === undefined) {
+      bodyGroup = new Map<string | undefined, string[]>();
+      this._byBody.set(bucket, bodyGroup);
+    }
+    let bodyMembers: string[] | undefined = bodyGroup.get(item.exactBodyKey);
+    if (bodyMembers === undefined) {
+      bodyMembers = [];
+      bodyGroup.set(item.exactBodyKey, bodyMembers);
+    }
+    bodyMembers.push(key);
     this._slots.set(key, {
       entry: item.entry,
-      bucket,
       exactBodyKey: item.exactBodyKey,
       bodyType: item.bodyType,
       inScope: EntrySnapshotIndex._file(this._byScope, item.entry.scope, key),
       inKind: EntrySnapshotIndex._file(this._byKind, item.entry.envelope.kind, key),
-      inBody:
-        item.exactBodyKey === undefined
-          ? EntrySnapshotIndex._file(this._unkeyable, bucket, key)
-          : EntrySnapshotIndex._file(this._byBody, bodyBucketOf(bucket, item.exactBodyKey), key)
+      bodyGroup,
+      bodyMembers
     });
   }
 
@@ -298,15 +304,13 @@ export class EntrySnapshotIndex {
     this._slots.delete(key);
     EntrySnapshotIndex._unfile(this._byScope, slot.entry.scope, slot.inScope, key);
     EntrySnapshotIndex._unfile(this._byKind, slot.entry.envelope.kind, slot.inKind, key);
-    if (slot.exactBodyKey === undefined) {
-      EntrySnapshotIndex._unfile(this._unkeyable, slot.bucket, slot.inBody, key);
-    } else {
-      EntrySnapshotIndex._unfile(
-        this._byBody,
-        bodyBucketOf(slot.bucket, slot.exactBodyKey),
-        slot.inBody,
-        key
-      );
+    // The slot's own key is in its members array by construction.
+    slot.bodyMembers.splice(slot.bodyMembers.indexOf(key), 1);
+    if (slot.bodyMembers.length === 0) {
+      slot.bodyGroup.delete(slot.exactBodyKey);
+      if (slot.bodyGroup.size === 0) {
+        this._byBody.delete(bucketOf(slot.entry.scope, slot.entry.envelope.kind));
+      }
     }
   }
 
