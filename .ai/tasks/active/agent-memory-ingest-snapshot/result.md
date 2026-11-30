@@ -275,3 +275,15 @@ the cohort as a thunk.
   and then the priors of keys changed since it opened, so ties among identical bodies can order
   differently from a whole-vault read only when something wrote during the item.
 - **Open cost.** Each body is hashed once at open; ~480 B per record resident for the snapshot index.
+
+## Gate (round 1, on `b31d67f1d`)
+
+- `node common/scripts/install-run-rush.js rebuild` → `/home/user/ingest-gate-rebuild.log`:
+  0 matches for `not met|Operations failed|error TS|Jest tests? failed|ERR_PNPM|FAILURE`; 1 warning
+  line, the known tracked-symlink notice; `SUCCESS: 36 operations`.
+- `node common/scripts/install-run-rush.js test` → `/home/user/ingest-gate-test.log`: 0 matches;
+  1 warning line, the same notice; `SUCCESS: 35 operations`, `NO OP: 1` (12 min 32 s).
+- `ts-agent-memory` and `ts-json-base`: 100 % on all four metrics; `fixlint` changed nothing;
+  `lint` clean; no `c8 ignore` added (P3-2 is awaiting a decision, see above).
+- `rush change --verify --target-branch origin/main`: both change files found.
+- `verify-capability-docs.mjs`: 0 failed.
