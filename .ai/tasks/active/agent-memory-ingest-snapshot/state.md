@@ -58,3 +58,14 @@ None blocking. Decisions below that the orchestrator may want to revisit are mar
   would have needed every delegating policy to repeat it, and would be wrong the moment one forgot.
 
 ## Progress
+
+- Harness + prediction + BEFORE committed first (`d2edaf005`).
+- Ask 2 (`9aa7c6812`), Ask 1 (`fb8f9829a`), Ask 3 (`9f695af68`), tests (`7bd412a21`), change files
+  and docs (`cd4400ead`).
+- Repo-wide rebuild and test green by the greps; AFTER measured on the gated tree. See `result.md`.
+
+## Stop-and-report items
+
+- None. The `'content'` cohort needed no persisted field: the exact-body index is derived in memory
+  from bodies the store already reads at open.
+- **No `c8 ignore` proposed.** Three unreachable fallbacks were removed structurally instead.
