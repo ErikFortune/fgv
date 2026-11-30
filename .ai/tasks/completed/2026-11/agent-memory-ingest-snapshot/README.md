@@ -38,8 +38,8 @@ from N=0 to N=5000 on both trees (`result.md`).
   costs its length (in the worst case the whole vault); nothing scans the vault unconditionally.
 - **Case-folding volumes.** A lookup confirms the on-disk spelling with one native real-path call,
   so macOS and Windows keep the O(1) read without serving a misspelled record; on Linux a
-  case-swap `lstat` probe does the same for ASCII names; an ext4 `casefold` directory, or a
-  non-ASCII name, is decided by listing.
+  `lstat` of the name with its ASCII letters swapped detects a case-folding directory, which
+  alone is decided by listing (as is a name with no ASCII letter).
 - **Cost.** About 635 B more resident per record at open (mostly the snapshot index).
 
 ## Artifacts
