@@ -393,3 +393,14 @@ failures…") belong to the close-out commit and were left for the orchestrator.
   `SUCCESS: 35 operations`, `NO OP: 1` (12 min 5 s).
 - `ts-agent-memory` 100 % on all four metrics; `fixlint` no changes; `lint` clean; no `c8 ignore`
   added. `rush change --verify`: both change files found. `verify-capability-docs.mjs`: 0 failed.
+
+## Gate (round 3, on `6f4a8dc76`)
+
+Repo-wide, foreground, from the repo root.
+
+| run | log | exit | `not met\|Operations failed\|error TS\|Jest tests? failed\|ERR_PNPM\|FAILURE` | `-i warning` | banner |
+|---|---|---|---|---|---|
+| `rush rebuild` | `/home/user/ingest-gate-rebuild.log` | 0 | 0 | 1 (tracked-symlink notice only) | `SUCCESS: 36 operations` |
+| `rush test` | `/home/user/ingest-gate-test.log` | 0 | 0 | 1 (tracked-symlink notice only) | `SUCCESS: 35 operations` |
+
+Test log is not clobbered: its `wc -c` and its NUL-stripped size are equal (7891 bytes each).
