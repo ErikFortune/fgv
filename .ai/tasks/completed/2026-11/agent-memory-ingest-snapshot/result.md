@@ -485,3 +485,14 @@ Test log is not clobbered: its `wc -c` and its NUL-stripped size are equal (7892
   alone), and the store's `index` TSDoc and `CAPABILITIES.md` say an index outside it may leave a
   hidden record matching. No code change, no test.
 
+
+## Gate (round 5, on `5c46ae541`)
+
+Repo-wide, foreground, from the repo root.
+
+| run | log | exit | `not met\|Operations failed\|error TS\|Jest tests? failed\|ERR_PNPM\|FAILURE` | `-i warning` | banner |
+|---|---|---|---|---|---|
+| `rush rebuild` | `/home/user/ingest-gate-rebuild.log` | 0 | 0 | 1 (tracked-symlink notice only) | `SUCCESS: 36 operations` |
+| `rush test` | `/home/user/ingest-gate-test.log` | 0 | 0 | 1 (tracked-symlink notice only) | `SUCCESS: 35 operations` |
+
+Test log is not clobbered: its `wc -c` and its NUL-stripped size are equal (7892 bytes each).
