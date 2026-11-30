@@ -421,12 +421,11 @@ export function deleteRecordFile(
       if (scopeDir === undefined) {
         return fail(`memory delete: scope '${scope}' not found`);
       }
+      const fileName: string = `${idStem}${MEMORY_FILE_EXTENSION}`;
       return findRecordFile(scopeDir, idStem).onSuccess((file) => {
         /* c8 ignore next 3 -- unreachable: callers read the record (hence the file) first */
         if (file === undefined) {
-          return fail(
-            `memory delete: file '${idStem}${MEMORY_FILE_EXTENSION}' not found in scope '${scope}'`
-          );
+          return fail(`memory delete: file '${fileName}' not found in scope '${scope}'`);
         }
         /* c8 ignore next 3 -- defensive: a file in a mutable tree is mutable; guards a read-only adapter */
         if (!FileTree.isMutableFileItem(file)) {

@@ -4,7 +4,7 @@
  */
 
 import '@fgv/ts-utils-jest';
-import { fail, succeed } from '@fgv/ts-utils';
+import { succeed } from '@fgv/ts-utils';
 import {
   EntityId,
   IMemoryEnvelope,

@@ -104,6 +104,8 @@ interface ISlot {
   readonly bucket: string;
   readonly exactBodyKey: string | undefined;
   readonly bodyType: string;
+  /** Take this record out of each grouping it was filed under. */
+  readonly unfile: ReadonlyArray<() => void>;
 }
 
 /**
@@ -139,7 +141,7 @@ export class EntrySnapshotIndex {
   private readonly _byScope: Map<MemoryScopeKey, Set<string>> = new Map<MemoryScopeKey, Set<string>>();
   private readonly _byBody: Map<string, Set<string>> = new Map<string, Set<string>>();
   private readonly _unkeyable: Map<string, Set<string>> = new Map<string, Set<string>>();
-  private readonly _kindCounts: Map<Kind, number> = new Map<Kind, number>();
+  private readonly _byKind: Map<Kind, Set<string>> = new Map<Kind, Set<string>>();
   private readonly _open: Set<IOpenView> = new Set<IOpenView>();
 
   private constructor() {}
@@ -188,7 +190,7 @@ export class EntrySnapshotIndex {
   public open(): IMemoryEntrySnapshot {
     const view: IOpenView = { priors: new Map<string, ISlot | undefined>() };
     this._open.add(view);
-    const kinds: ReadonlyArray<Kind> = [...this._kindCounts.keys()];
+    const kinds: ReadonlyArray<Kind> = [...this._byKind.keys()];
     return {
       kinds,
       get: (target) => this._at(view, edgeTargetKey(target))?.entry,
@@ -267,21 +269,21 @@ export class EntrySnapshotIndex {
 
   private _add(item: IKeyedMemoryEntry): void {
     const key: string = EntrySnapshotIndex._keyOf(item.entry);
-    const kind: Kind = item.entry.envelope.kind;
-    const bucket: string = bucketOf(item.entry.scope, kind);
+    const bucket: string = bucketOf(item.entry.scope, item.entry.envelope.kind);
+    const unfile: ReadonlyArray<() => void> = [
+      EntrySnapshotIndex._file(this._byScope, item.entry.scope, key),
+      EntrySnapshotIndex._file(this._byKind, item.entry.envelope.kind, key),
+      item.exactBodyKey === undefined
+        ? EntrySnapshotIndex._file(this._unkeyable, bucket, key)
+        : EntrySnapshotIndex._file(this._byBody, bodyBucketOf(bucket, item.exactBodyKey), key)
+    ];
     this._slots.set(key, {
       entry: item.entry,
       bucket,
       exactBodyKey: item.exactBodyKey,
-      bodyType: item.bodyType
+      bodyType: item.bodyType,
+      unfile
     });
-    EntrySnapshotIndex._addTo(this._byScope, item.entry.scope, key);
-    if (item.exactBodyKey === undefined) {
-      EntrySnapshotIndex._addTo(this._unkeyable, bucket, key);
-    } else {
-      EntrySnapshotIndex._addTo(this._byBody, bodyBucketOf(bucket, item.exactBodyKey), key);
-    }
-    this._kindCounts.set(kind, (this._kindCounts.get(kind) ?? 0) + 1);
   }
 
   private _remove(key: string): void {
@@ -290,36 +292,23 @@ export class EntrySnapshotIndex {
       return;
     }
     this._slots.delete(key);
-    EntrySnapshotIndex._removeFrom(this._byScope, slot.entry.scope, key);
-    if (slot.exactBodyKey === undefined) {
-      EntrySnapshotIndex._removeFrom(this._unkeyable, slot.bucket, key);
-    } else {
-      EntrySnapshotIndex._removeFrom(this._byBody, bodyBucketOf(slot.bucket, slot.exactBodyKey), key);
-    }
-    const kind: Kind = slot.entry.envelope.kind;
-    const remaining: number = (this._kindCounts.get(kind) ?? 0) - 1;
-    if (remaining > 0) {
-      this._kindCounts.set(kind, remaining);
-    } else {
-      this._kindCounts.delete(kind);
-    }
+    slot.unfile.forEach((unfile) => unfile());
   }
 
-  private static _addTo<K>(map: Map<K, Set<string>>, group: K, key: string): void {
-    const members: Set<string> | undefined = map.get(group);
+  /** File `key` under `group`, returning what takes it out again (dropping a group left empty). */
+  private static _file<K>(map: Map<K, Set<string>>, group: K, key: string): () => void {
+    let members: Set<string> | undefined = map.get(group);
     if (members === undefined) {
-      map.set(group, new Set<string>([key]));
-    } else {
-      members.add(key);
+      members = new Set<string>();
+      map.set(group, members);
     }
-  }
-
-  private static _removeFrom<K>(map: Map<K, Set<string>>, group: K, key: string): void {
-    // A filed slot's group always exists; the fallback only keeps the types honest.
-    const members: Set<string> = map.get(group) ?? new Set<string>();
-    members.delete(key);
-    if (members.size === 0) {
-      map.delete(group);
-    }
+    members.add(key);
+    const filed: Set<string> = members;
+    return () => {
+      filed.delete(key);
+      if (filed.size === 0) {
+        map.delete(group);
+      }
+    };
   }
 }

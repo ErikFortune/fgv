@@ -428,8 +428,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
   private readonly _scopes: IScopeCoding;
   private readonly _clock: () => number;
   private readonly _index: IMemoryIndex;
-  /** Address, scope and exact-body lookups with copy-on-write views, kept in step with `_index`. */
-  private readonly _snapshots: EntrySnapshotIndex;
+  private readonly _snapshots: EntrySnapshotIndex; // copy-on-write lookups, patched with `_index`
   private readonly _hasher: Hash.Crc32Normalizer;
   private readonly _observations: ObservationFanout;
   /** Record- and fragment-vector maintenance; every operation is best-effort. */
@@ -1181,9 +1180,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
         writeRecordFile(this._root, this._scopes, this._session, scope, idStem, raw)
           .onSuccess(() => this._index.patch('put', { scope, record }))
           .onSuccess(() => {
-            const read: unknown = parseMemoryFile(raw, this._registry)
-              .onSuccess((r) => succeed(r.body))
-              .orDefault();
+            const read: unknown = parseMemoryFile(raw, this._registry).orDefault(record).body;
             return this._snapshots.put(keyedMemoryEntry({ scope, envelope: record.envelope }, read));
           })
       )
