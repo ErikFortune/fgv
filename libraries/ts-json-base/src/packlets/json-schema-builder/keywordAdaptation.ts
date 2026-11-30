@@ -150,8 +150,17 @@ export type SchemaAnnotationRule = SchemaKeywordRule | 'drop';
 export type SchemaUntypedRule = 'pass' | 'pass-nested' | 'refuse';
 
 /**
- * What a wire format does with the two schema shapes whose support varies independently of any
- * keyword: an `enum` whose members are not strings, and a schema with no `type`.
+ * What a wire format does with a nullable enum — a node whose `type` is the two-member union
+ * `[<type>, 'null']` and which carries an `enum`, as every nullable `JsonSchema` enum factory emits
+ * (`{ "type": ["string", "null"], "enum": ["a", "b", null] }`) — see
+ * `ISchemaShapeCapabilities.nullableEnum`.
+ * @public
+ */
+export type SchemaNullableEnumRule = 'pass' | 'anyOf';
+
+/**
+ * What a wire format does with the schema shapes whose support varies independently of any
+ * keyword: an `enum` whose members are not strings, a schema with no `type`, and a nullable enum.
  *
  * @remarks
  * - `nonStringEnum` — `'pass'` sends a numeric or boolean `enum` as emitted; `'fold'` removes it and
@@ -164,6 +173,10 @@ export type SchemaUntypedRule = 'pass' | 'pass-nested' | 'refuse';
  *   `const`, `$ref` or a combinator, which such a wire rejects just the same. There is no fold for it: the only way to give the node a
  *   `type` is to pick one, which would narrow what the model may send below what the validator
  *   accepts, and a refusal is the one outcome that cannot mislead.
+ * - `nullableEnum` — `'pass'` (the default when absent) sends a nullable enum as emitted;
+ *   `'anyOf'` rewrites it into the equivalent union of its typed members and `null`, for a wire
+ *   that checks each `enum` member against a single declared `type` and so rejects the union
+ *   spelling. See `adaptSchemaKeywords` for the exact rewrite.
  * @public
  */
 export interface ISchemaShapeCapabilities {
@@ -171,6 +184,16 @@ export interface ISchemaShapeCapabilities {
   readonly nonStringEnum: 'pass' | 'fold';
   /** What the wire does with a schema that states no `type`. */
   readonly untyped: SchemaUntypedRule;
+  /**
+   * What the wire does with a nullable enum (`type: [<type>, 'null']` beside an `enum`).
+   *
+   * @remarks
+   * Optional, unlike every other rule in a table, so that a table written before the rule existed
+   * keeps its meaning: absent is `'pass'`, which is what every table did then. Both spellings
+   * accept exactly the same values, so neither choice loosens or tightens the wire — the rule
+   * only picks the spelling the provider accepts.
+   */
+  readonly nullableEnum?: SchemaNullableEnumRule;
 }
 
 /**
@@ -350,6 +373,93 @@ function _adaptOwnKeywords(node: JsonObject, capabilities: SchemaKeywordCapabili
   };
 }
 
+/**
+ * The keywords a rewritten nullable enum keeps on the `anyOf` wrapper: annotations, which constrain
+ * nothing and so mean the same on the wrapper as on the node.
+ */
+const _NULLABLE_ENUM_WRAPPER_KEYWORDS: ReadonlySet<string> = new Set([
+  'description',
+  'title',
+  'default',
+  'examples',
+  '$comment'
+]);
+
+/**
+ * The keywords a rewritten nullable enum moves onto its typed branch: each constrains one JSON type
+ * only and ignores every other value — `null` included — so it means the same on the typed branch
+ * as on the node.
+ */
+const _NULLABLE_ENUM_BRANCH_KEYWORDS: ReadonlySet<string> = new Set([
+  ...schemaNumberConstraintKeywords,
+  ...schemaLengthConstraintKeywords,
+  ...schemaPatternConstraintKeywords,
+  'format'
+]);
+
+/**
+ * Rewrites a nullable enum — `type: [<T>, 'null']` beside an `enum` — into
+ * `anyOf: [{ type: <T>, enum: <the non-null members> }, { type: 'null' }]` when the table's
+ * `nullableEnum` rule is `'anyOf'`, and returns any other node as it is.
+ *
+ * @remarks
+ * Exact in both directions. The original accepts a value that is one of the `enum` members and whose
+ * JSON type is `T` or `null`. The typed branch accepts exactly the non-null members of type `T`, and
+ * the `null` branch is present only when `null` is a member, so the union accepts the same set.
+ * Annotations stay on the wrapper. The type-scoped keywords (the numeric, length and `pattern`
+ * constraints, and `format`) move to the typed branch, where they mean what they meant before
+ * because none of them constrains `null`. A node carrying **any other** keyword (`not`, `const`, a
+ * combinator, anything this rewrite cannot place without changing what it applies to) is returned
+ * unchanged rather than guessed at, as is a `type` union of any shape but `[<T>, 'null']`. Where
+ * only one branch remains (no `null` member, or no other member), the node is that branch with the
+ * annotations beside it, and no `anyOf` is emitted.
+ */
+function _rewriteNullableEnum(node: JsonObject, capabilities: SchemaKeywordCapabilities): JsonObject {
+  const type: JsonValue | undefined = node.type;
+  const members: JsonValue | undefined = node.enum;
+  if (
+    capabilities.nullableEnum !== 'anyOf' ||
+    !Array.isArray(members) ||
+    !Array.isArray(type) ||
+    type.length !== 2 ||
+    !type.includes('null')
+  ) {
+    return node;
+  }
+  const valueType: JsonValue | undefined = type.find((member) => member !== 'null');
+  const keys = Object.keys(node).filter((key) => key !== 'type' && key !== 'enum');
+  if (
+    typeof valueType !== 'string' ||
+    keys.some((key) => !_NULLABLE_ENUM_WRAPPER_KEYWORDS.has(key) && !_NULLABLE_ENUM_BRANCH_KEYWORDS.has(key))
+  ) {
+    return node;
+  }
+  const values = members.filter((member) => member !== null);
+  const typed: JsonObject = { type: valueType, enum: values };
+  for (const key of keys) {
+    if (_NULLABLE_ENUM_BRANCH_KEYWORDS.has(key)) {
+      typed[key] = node[key];
+    }
+  }
+  const branches: JsonObject[] = [
+    ...(values.length > 0 ? [typed] : []),
+    ...(values.length < members.length ? [{ type: 'null' }] : [])
+  ];
+  if (branches.length === 0) {
+    // An empty `enum` accepts nothing, which `{ type: T, enum: [] }` already says on any wire.
+    return node;
+  }
+  const out: JsonObject = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'type') {
+      Object.assign(out, branches.length === 1 ? branches[0] : { anyOf: branches });
+    } else if (_NULLABLE_ENUM_WRAPPER_KEYWORDS.has(key)) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
 /** Keywords that let a node state no `type` of its own without being a schema that matches anything. */
 const _TYPED_ELSEWHERE: readonly string[] = ['type', 'enum', 'const', '$ref', 'anyOf', 'oneOf', 'allOf'];
 
@@ -397,6 +507,14 @@ type NodePosition = 'schema' | 'additionalProperties';
  * `additionalProperties` with no `type` is exempt — it says "any value" for the undeclared keys,
  * which a wire that drops or ignores `additionalProperties` already means.
  *
+ * **A nullable enum can be respelled, never changed.** Where the table's `nullableEnum` is
+ * `'anyOf'`, a node `{ type: [T, 'null'], enum: [...members, null] }` is sent as
+ * `{ anyOf: [{ type: T, enum: [...members] }, { type: 'null' }] }`, after its own keywords are
+ * adapted: annotations (`description`, `title`, `default`, `examples`) stay on the wrapper, and the
+ * type-scoped constraints and `format` move to the typed branch, which none of them can tell apart
+ * from the node because none constrains `null`. The two spellings accept exactly the same values. A
+ * node carrying any other keyword, or a `type` union of any other shape, is sent as it is.
+ *
  * Walks the schema grammar `toJson()` emits — a node's `properties` values, `items` and
  * schema-valued `additionalProperties` are nodes and are adapted; every other value, `default`,
  * `examples` and `enum` among them, is data and is copied untouched. A property *named* like a
@@ -439,7 +557,7 @@ function _adaptNode(
     for (const [key, value] of entries) {
       out[key] = value;
     }
-    return succeed(_adaptOwnKeywords(out, capabilities));
+    return succeed(_rewriteNullableEnum(_adaptOwnKeywords(out, capabilities), capabilities));
   });
 }
 

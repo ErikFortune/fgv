@@ -1058,6 +1058,7 @@ interface ISchemaOptions {
 // @public
 interface ISchemaShapeCapabilities {
     readonly nonStringEnum: 'pass' | 'fold';
+    readonly nullableEnum?: SchemaNullableEnumRule;
     readonly untyped: SchemaUntypedRule;
 }
 
@@ -1378,6 +1379,7 @@ declare namespace JsonSchema {
         SchemaKeywordRule,
         SchemaAnnotationRule,
         SchemaUntypedRule,
+        SchemaNullableEnumRule,
         ISchemaShapeCapabilities,
         SchemaKeywordCapabilities,
         unverifiedWireSchemaKeywords,
@@ -1636,6 +1638,9 @@ const schemaLengthConstraintKeywords: readonly ["minLength", "maxLength"];
 
 // @public
 type SchemaNodeType = 'string' | 'number' | 'integer' | 'boolean' | 'enum' | 'optional' | 'array' | 'object' | 'any';
+
+// @public
+type SchemaNullableEnumRule = 'pass' | 'anyOf';
 
 // @public
 const schemaNumberConstraintKeywords: readonly ["minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum", "multipleOf"];

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@fgv/ts-json-base",
+      "comment": "JsonSchema keyword tables can set an optional nullableEnum rule ('pass' | 'anyOf'): 'anyOf' makes adaptSchemaKeywords respell a nullable enum as the exactly equivalent anyOf of its typed members and null.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@fgv/ts-json-base"
+}

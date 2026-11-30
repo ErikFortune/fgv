@@ -39,6 +39,11 @@
  * the request). An untyped node is never given a `type`, because any type would narrow what the
  * model may send below what the validator accepts; where a wire requires one, or its documentation
  * does not say, the request fails naming the tool and the path.
+ *
+ * Each table also states how a **nullable enum** is spelled (`nullableEnum`, checked 2026-11-30):
+ * as emitted, `{ "type": ["string", "null"], "enum": ["a", null] }`, or respelled as the exactly
+ * equivalent `{ "anyOf": [{ "type": "string", "enum": ["a"] }, { "type": "null" }] }`. Only
+ * Anthropic JSON outputs takes the respelling; each table's remarks give its verdict and source.
  */
 
 import { type Result } from '@fgv/ts-utils';
@@ -200,6 +205,13 @@ const OPENAI_FAMILY_VERIFIED_PROVIDERS: ReadonlySet<string> = new Set(['openai',
  * - A schema with no `type` is refused. Neither page lists one among the supported schemas, OpenAI
  *   requires the root to be "an object", and xAI does not address it. Unverified, so the safe choice:
  *   the request fails rather than sending a shape a strict-mode server may 400 on.
+ * - A nullable enum is sent as emitted (`nullableEnum: 'pass'`). OpenAI's own strict-mode example
+ *   (https://developers.openai.com/api/docs/guides/structured-outputs, the moderation example,
+ *   fetched 2026-11-30) spells a nullable enum exactly so — `"type": ["string", "null"]` with `null`
+ *   among the `enum` values — and the same page documents the `type`-array spelling of an absent-able
+ *   field that `adaptOptionalToNullable` relies on, which reads only that spelling's `type`. xAI
+ *   lists `enum` and does not restrict its spelling. Not respelled, so the strict lanes' hoist sees
+ *   the spelling it was built for.
  *
  * OpenAI states that fine-tuned models support none of the string, number or array constraints, so
  * a fine-tuned model (an `ft:` id) gets `unverifiedWireSchemaKeywords` instead.
@@ -226,7 +238,8 @@ export const openAiFamilySchemaKeywords: JsonSchema.SchemaKeywordCapabilities = 
   // Undocumented, so the conservative choice: the cited page covers strict structured outputs, not
   // non-strict Responses function tools, and neither says whether a schema with no `type` is
   // accepted. Refusing never sends a shape a strict-mode normalization could 400 on.
-  untyped: 'refuse'
+  untyped: 'refuse',
+  nullableEnum: 'pass'
 };
 
 /**
@@ -246,6 +259,12 @@ export const openAiFamilySchemaKeywords: JsonSchema.SchemaKeywordCapabilities = 
  * `400 tools.0.custom.input_schema.type: Field required`. The root is not given
  * `{ "type": "object" }` instead: a typeless root's validator accepts any JSON value, objects or
  * not, so that `type` would state a narrower schema than the validator enforces.
+ *
+ * A nullable enum is sent as emitted (`nullableEnum: 'pass'`). Observed, not documented: a consumer
+ * sent `{ "type": ["string", "null"], "enum": ["supports", "contradicts", null] }` as a forced
+ * tool's `input_schema` and it was accepted (PersonAIlity's report, 2026-11-30, against
+ * claude-sonnet-5-5) — the same node JSON outputs rejects. The limitation that rejects it is
+ * documented for "JSON outputs and strict tool use", and this adapter never sets `strict`.
  * @internal
  */
 export const anthropicToolsSchemaKeywords: JsonSchema.SchemaKeywordCapabilities = {
@@ -262,7 +281,8 @@ export const anthropicToolsSchemaKeywords: JsonSchema.SchemaKeywordCapabilities 
   default: 'pass',
   examples: 'pass',
   nonStringEnum: 'pass',
-  untyped: 'pass-nested'
+  untyped: 'pass-nested',
+  nullableEnum: 'pass'
 };
 
 /**
@@ -287,6 +307,22 @@ export const anthropicToolsSchemaKeywords: JsonSchema.SchemaKeywordCapabilities 
  * The same section supports "`enum` (strings, numbers, bools, or nulls only - no complex types)", so
  * a numeric or boolean enum passes. It lists the basic types and does not say whether a schema
  * with no `type` is accepted, so one is refused rather than risking the documented 400.
+ *
+ * A nullable enum is **respelled** as `anyOf` (`nullableEnum: 'anyOf'`). Observed: the emitted
+ * `{ "type": ["string", "null"], "enum": ["supports", "contradicts", null] }` is rejected with a
+ * 400 (PersonAIlity's report, 2026-11-30, against claude-sonnet-5-5):
+ *
+ * ```
+ * output_config.format.schema: Invalid schema: Enum value 'supports' does not match declared type '['string', 'null']'
+ * ```
+ *
+ * The validator checks each member against the declared `type` and does not
+ * read a `type` array, so a numeric or boolean member fails the same check; that was not probed
+ * live, and the respelling is applied whatever the member type. The respelling is the documented
+ * form: the same page (fetched 2026-11-30) supports `anyOf`, and refuses it only "in the same
+ * schema object as keywords such as `type` or `properties` (annotations such as `title` and
+ * `description` are fine)" — which is why the rewrite keeps only annotations on the wrapper.
+ * `oneOf` is listed as not supported ("use `anyOf` instead"), so `anyOf` is the one union spelling.
  * @internal
  */
 export const anthropicJsonOutputsSchemaKeywords: JsonSchema.SchemaKeywordCapabilities = {
@@ -305,7 +341,8 @@ export const anthropicJsonOutputsSchemaKeywords: JsonSchema.SchemaKeywordCapabil
   default: 'pass',
   examples: 'fold',
   nonStringEnum: 'pass',
-  untyped: 'refuse'
+  untyped: 'refuse',
+  nullableEnum: 'anyOf'
 };
 
 /** Whether a wire node's `type` is `integer`, alone or in a nullable union. */
@@ -376,6 +413,14 @@ function _integerExclusiveBound(
  * "Required", so a schema with no `type` is refused: Gemini cannot express "any value" in this
  * dialect (`parametersJsonSchema`, the full-JSON-Schema alternative to `parameters`, is a separate
  * field this adapter does not send).
+ *
+ * A nullable enum is sent as emitted (`nullableEnum: 'pass'`), because Gemini never receives the
+ * draft-07 spelling: `toGeminiParameterSchema` translates `type: [T, 'null']` to the Schema object's
+ * own `type: T` + `nullable: true` and drops `null` from the `enum`, which the same Schema object
+ * documents ("nullable: Indicates if the value may be null", fetched 2026-11-30, now served from
+ * https://aistudio.google.com/api-reference/generate-content). The object also has `anyOf`, but the
+ * respelling would only replace a translated, documented form with one the sanitizer passes through
+ * untranslated, so it is not used.
  * @internal
  */
 export const geminiSchemaKeywords: JsonSchema.SchemaKeywordCapabilities = {
@@ -392,7 +437,8 @@ export const geminiSchemaKeywords: JsonSchema.SchemaKeywordCapabilities = {
   default: 'pass',
   examples: 'fold',
   nonStringEnum: 'fold',
-  untyped: 'refuse'
+  untyped: 'refuse',
+  nullableEnum: 'pass'
 };
 
 /**
