@@ -26,7 +26,8 @@ summary:
     injected index's hiding, codec refusal of duplicate-of/supersede targets, released views,
     edges on a conflict); all were restored. Three eager failures on main now surface only when
     the record is touched; accepted as improvements and disclosed. The cycle guard walks the
-    chain reachable from the proposed edges, so its work grows with that chain, not the vault.
+    chain reachable from the proposed edges, so its work grows with that chain (worst case the
+    whole vault); ingest does no unconditional whole-vault scan.
   sourceLine: '**Shipped:** agent-memory ingest does no whole-vault scan and a record read lists no directory — an O(1) entry snapshot drives ingest, a read looks up one name per path segment, and a write policy reads its admission cohort only on demand.'
   headline: 'Agent-memory ingest no longer scans the vault per item: 0.7 ms per claim at 5 000 claims, down from 19 s.'
 keywords:
@@ -43,4 +44,4 @@ keywords:
   - personaility#729
 relatedStreams:
   - { id: agent-memory-cas-write, relationship: 'merge-into conflict fencing reused by the neighbour check' }
-sourceHash: sha256:e961423a5c4876a3 # over brief.md + result.md
+sourceHash: sha256:3042f06d4a66de55 # over brief.md + result.md

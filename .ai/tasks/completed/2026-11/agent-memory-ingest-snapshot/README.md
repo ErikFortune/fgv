@@ -35,9 +35,10 @@ from N=0 to N=5000 on both trees (`result.md`).
   out-of-band corrupted or removed record, a corrupt sibling under LWW, a stored entityId the
   orchestrator's codec rejects.
 - **Cycle guard.** It walks the chain reachable from the proposed edges, so a long stored chain
-  costs its length; nothing scans the rest of the vault.
+  costs its length (in the worst case the whole vault); nothing scans the vault unconditionally.
 - **Case-folding volumes.** A lookup confirms the on-disk spelling with one native real-path call,
-  so macOS and Windows keep the O(1) read without serving a misspelled record.
+  so macOS and Windows keep the O(1) read without serving a misspelled record; on Linux a
+  case-swap `lstat` probe does the same, and only an ext4 `casefold` directory is listed.
 - **Cost.** About 635 B more resident per record at open (mostly the snapshot index).
 
 ## Artifacts
