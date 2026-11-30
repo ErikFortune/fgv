@@ -18,21 +18,38 @@ function root() {
       done: () => {}
     };
   const at = fs.mkdtempSync(path.join(os.tmpdir(), 'fgv-replay-'));
-  return {
-    dir: FileTree.DirectoryItem.create(
-      at,
-      new FileTree.FsFileTreeAccessors({ prefix: at, mutable: true })
-    ).orThrow(),
-    done: () => fs.rmSync(at, { recursive: true, force: true })
-  };
+  const done = () => fs.rmSync(at, { recursive: true, force: true });
+  try {
+    return {
+      dir: FileTree.DirectoryItem.create(
+        at,
+        new FileTree.FsFileTreeAccessors({ prefix: at, mutable: true })
+      ).orThrow(),
+      done
+    };
+  } catch (e) {
+    done(); // the temp dir exists even though the root could not be made
+    throw e;
+  }
 }
 const tgt = ([scope, id]) => ({ scope, id });
-const vec = (body) => Float32Array.from(seq.vectors[body] ?? seq.defaultVector);
+// An own-property check, so a body such as 'constructor' never reads the prototype chain.
+const vec = (body) =>
+  Float32Array.from(
+    Object.prototype.hasOwnProperty.call(seq.vectors, body) ? seq.vectors[body] : seq.defaultVector
+  );
 function cand([kind, entityId, body]) {
   return { envelope: { entityId, kind, tags: [], links: [], provenance: { source: 'agent' } }, body };
 }
 async function main() {
   const r = root();
+  try {
+    console.log(JSON.stringify(await replay(r), null, 1));
+  } finally {
+    r.done();
+  }
+}
+async function replay(r) {
   const reg = M.BodyConverterRegistry.create().orThrow();
   for (const k of ['note', 'fact', 'ltm']) reg.register(k, Converters.string);
   const codecs = new Map([
@@ -56,6 +73,9 @@ async function main() {
     ])
   }).orThrow();
   const script = (item) => seq.items.find((i) => i.id === item.id);
+  // The item being ingested: the resolver acts on its `resolve`, not on the first item whose
+  // candidate tuple happens to match.
+  let active;
   const orch = M.MemoryIngestOrchestrator.create({
     store,
     registry: reg,
@@ -77,10 +97,7 @@ async function main() {
     },
     entityResolver: {
       resolve: (c, hits) => {
-        const item = seq.items.find((i) =>
-          i.candidates.some(([k, e, b]) => k === c.envelope.kind && e === c.envelope.entityId && b === c.body)
-        );
-        const want = item?.resolve;
+        const want = active?.resolve;
         const ok =
           want !== undefined &&
           hits.some((h) => h.target.scope === want.target[0] && h.target.id === want.target[1]);
@@ -92,13 +109,14 @@ async function main() {
   }).orThrow();
   const outcomes = [];
   for (const item of seq.items) {
+    active = item;
     const res = await orch.ingestItem({ id: item.id, content: item.id });
     outcomes.push(
       res.isFailure()
         ? { failed: res.message }
         : res.value.records.map((x) => ({
             disposition: x.disposition,
-            verdict: x.resolution.verdict,
+            verdict: x.resolution?.verdict,
             id: x.id,
             edges: x.edges.map(
               (e) => `${e.source.scope}/${e.source.id}->${e.edge.target.scope}/${e.edge.target.id}`
@@ -120,8 +138,7 @@ async function main() {
   };
   walk(r.dir, '');
   store.dispose();
-  r.done();
-  console.log(JSON.stringify({ outcomes, tree: Object.fromEntries(Object.entries(tree).sort()) }, null, 1));
+  return { outcomes, tree: Object.fromEntries(Object.entries(tree).sort()) };
 }
 main().catch((e) => {
   console.error(e);

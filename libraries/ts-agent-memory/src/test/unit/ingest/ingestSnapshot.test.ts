@@ -36,6 +36,11 @@ import {
   IIngestedRecordResult,
   IMemoryDeleteOptions,
   IMemoryEntrySnapshot,
+  IMemoryIndex,
+  IIndexedMemoryRecord,
+  MemoryIndex,
+  MemoryIndexPatchOp,
+  Tag,
   IMemoryRecord,
   IMemoryRecordSource,
   IMemoryStore,
@@ -89,6 +94,43 @@ interface IOpenOptions {
   readonly vectorIndex?: IVectorIndex;
   readonly embed?: MemoryEmbedder;
   readonly codecs?: ReadonlyMap<Kind, IIdentityCodec>;
+  readonly index?: IMemoryIndex;
+}
+
+/**
+ * An injected index that hides every record tagged `hidden` from `entries()` (and implements no
+ * `entriesInScope`), as the index-injection suite's does. Not a conforming index — which is the
+ * point: whatever it admits is what the ingest snapshot must reason over, as `main`'s did.
+ */
+class HidingIndex implements IMemoryIndex {
+  private readonly _inner: MemoryIndex = MemoryIndex.create().orThrow();
+  public rebuild(entries: ReadonlyArray<IIndexedMemoryEntry>): Result<number> {
+    return this._inner.rebuild(entries);
+  }
+  public patch(op: MemoryIndexPatchOp, entry: IIndexedMemoryRecord): Result<IIndexedMemoryRecord> {
+    return this._inner.patch(op, entry);
+  }
+  public entries(): ReadonlyArray<IIndexedMemoryEntry> {
+    return this._inner.entries().filter((e) => !e.envelope.tags.includes('hidden' as Tag));
+  }
+  public get(target: IEdgeTarget): IIndexedMemoryEntry | undefined {
+    return this._inner.get(target);
+  }
+  public byKind(kind: Kind): ReadonlyArray<IIndexedMemoryEntry> {
+    return this._inner.byKind(kind);
+  }
+  public byTag(tag: Tag): ReadonlyArray<IIndexedMemoryEntry> {
+    return this._inner.byTag(tag);
+  }
+  public byRecency(): ReadonlyArray<IIndexedMemoryEntry> {
+    return this._inner.byRecency();
+  }
+  public byRank(): ReadonlyArray<IIndexedMemoryEntry> {
+    return this._inner.byRank();
+  }
+  public backlinks(target: IEdgeTarget): ReadonlyArray<IEdgeTarget> {
+    return this._inner.backlinks(target);
+  }
 }
 
 function open(root: FileTree.IMutableFileTreeDirectoryItem, options: IOpenOptions = {}): FileTreeMemoryStore {
@@ -103,7 +145,8 @@ function open(root: FileTree.IMutableFileTreeDirectoryItem, options: IOpenOption
     ]),
     clock: options.clock ?? ((): number => 1),
     vectorIndex: options.vectorIndex,
-    embed: options.embed
+    embed: options.embed,
+    index: options.index
   }).orThrow();
 }
 
@@ -317,7 +360,16 @@ function outcomeOf(result: Result<IIngestItemResult>): unknown {
 }
 
 /** The replayed sequence's host stages, exactly as `replay-sequence.js` wires them. */
-function replayOrchestrator(store: IMemoryStore, vectorIndex: IVectorIndex): MemoryIngestOrchestrator {
+/** The item being replayed, which the resolver consults (not the first item whose tuple matches). */
+interface IActiveItem {
+  item?: ISequenceItem;
+}
+
+function replayOrchestrator(
+  store: IMemoryStore,
+  vectorIndex: IVectorIndex,
+  active: IActiveItem
+): MemoryIngestOrchestrator {
   const script = (item: IIngestItem): ISequenceItem =>
     SEQUENCE.items.find((i) => i.id === item.id) as ISequenceItem;
   return MemoryIngestOrchestrator.create({
@@ -341,12 +393,7 @@ function replayOrchestrator(store: IMemoryStore, vectorIndex: IVectorIndex): Mem
     },
     entityResolver: {
       resolve: (cand, hits) => {
-        const want = SEQUENCE.items.find((i) =>
-          i.candidates.some(
-            ([kind, id, body]) =>
-              kind === cand.envelope.kind && id === cand.envelope.entityId && body === cand.body
-          )
-        )?.resolve;
+        const want = active.item?.resolve;
         const named: boolean =
           want !== undefined &&
           hits.some((h) => h.target.scope === want.target[0] && h.target.id === want.target[1]);
@@ -379,9 +426,11 @@ describe.each<CountedBackend>(['memory', 'fs'])('ingest over an entry snapshot (
     const root = newRoot();
     const vectorIndex = InMemoryCosineIndex.create().orThrow();
     const store = open(root.root, { clock: counter(), vectorIndex, embed: embedder });
-    const orch = replayOrchestrator(store, vectorIndex);
+    const active: IActiveItem = {};
+    const orch = replayOrchestrator(store, vectorIndex, active);
     const outcomes: unknown[] = [];
     for (const item of SEQUENCE.items) {
+      active.item = item;
       outcomes.push(outcomeOf(await orch.ingestItem({ id: item.id, content: item.id })));
     }
     expect(outcomes).toEqual(ON_MAIN.outcomes);
@@ -397,9 +446,11 @@ describe.each<CountedBackend>(['memory', 'fs'])('ingest over an entry snapshot (
     const reference = new WholeVaultReadStore(
       open(readRoot.root, { clock: counter(), vectorIndex: readVectors, embed: embedder })
     );
-    const liveOrch = replayOrchestrator(live, liveVectors);
-    const readOrch = replayOrchestrator(reference, readVectors);
+    const active: IActiveItem = {};
+    const liveOrch = replayOrchestrator(live, liveVectors, active);
+    const readOrch = replayOrchestrator(reference, readVectors, active);
     for (const item of SEQUENCE.items) {
+      active.item = item;
       (await reference.readWholeVault()).orThrow();
       expect(outcomeOf(await liveOrch.ingestItem({ id: item.id, content: item.id }))).toEqual(
         outcomeOf(await readOrch.ingestItem({ id: item.id, content: item.id }))
@@ -559,7 +610,8 @@ describe('ingest layer-2 over the snapshot', () => {
     store: IMemoryStore,
     vectorIndex: IVectorIndex,
     candidates: ReadonlyArray<ICandidateRecord>,
-    resolve: (hits: ReadonlyArray<IEdgeTarget>) => Promise<ResolutionVerdict>
+    resolve: (hits: ReadonlyArray<IEdgeTarget>) => Promise<ResolutionVerdict>,
+    edges: ReadonlyArray<ICandidateEdge> = []
   ): Promise<Result<IIngestItemResult>> {
     return MemoryIngestOrchestrator.create({
       store,
@@ -567,7 +619,7 @@ describe('ingest layer-2 over the snapshot', () => {
       codecs,
       classifier: { classify: () => Promise.resolve(succeed({ kind: noteKind })) },
       extractor: { extract: () => Promise.resolve(succeed(candidates)) },
-      relationExtractor: { relate: () => Promise.resolve(succeed([])) },
+      relationExtractor: { relate: () => Promise.resolve(succeed(edges)) },
       vectorIndex,
       embed,
       entityResolver: {
@@ -614,6 +666,26 @@ describe('ingest layer-2 over the snapshot', () => {
     });
     expect(calls).toBe(1);
     expect(await real.get(noteKind, 'cand-b' as EntityId)).toSucceedWith(undefined);
+  });
+
+  test('a conflicted candidate sharing an address with a written one carries none of its edges', async () => {
+    const { real, vectorIndex, nearRecord } = await fixture();
+    const shared: IEdgeTarget = k('shared');
+    const result = await layer2(
+      real,
+      vectorIndex,
+      [candidate(noteKind, 'shared', 'apple tart'), candidate(noteKind, 'shared', 'apple crumble')],
+      async () => {
+        (await real.put({ envelope: nearRecord.envelope, body: 'apple pie, revised' })).orThrow();
+        return { verdict: 'new' };
+      },
+      [edge(shared, near)]
+    );
+    expect(result).toSucceedAndSatisfy((r: IIngestItemResult) => {
+      expect(r.records.map((x) => x.disposition)).toEqual(['written', 'conflict']);
+      expect(r.records[0].edges).toEqual([edge(shared, near)]);
+      expect(r.records[1].edges).toEqual([]);
+    });
   });
 
   test('a neighbour a host hook deleted is a conflict for a later candidate', async () => {
@@ -715,5 +787,124 @@ describe('ingest codec agreement with the store', () => {
         content: { candidates: [candidate(factKind, 'f1', 'same body')] }
       })
     ).toSucceedAndSatisfy((r: IIngestItemResult) => expect(r.records[0].resolution?.verdict).toBe('new'));
+  });
+});
+
+describe('ingest snapshot under an injected index', () => {
+  function hidden(id: string, body: string): IMemoryRecord<unknown> {
+    return {
+      envelope: {
+        id: id as MemoryId,
+        entityId: id as EntityId,
+        kind: noteKind,
+        tags: ['hidden' as Tag],
+        links: [],
+        created: 0,
+        updated: 0,
+        seq: 0,
+        contentHash: '',
+        provenance: { source: 'agent' }
+      },
+      body
+    };
+  }
+
+  // On main the snapshot was `list(scanEveryRecord())`, which selects from the index's `entries()`,
+  // so a record the index hides was invisible to dedup and to the edge graph.
+  test('a record the index hid at open is neither a duplicate nor an edge target', async () => {
+    const root = countedRoot('memory');
+    const seeder = open(root.root);
+    (await seeder.put(hidden('secret', 'apple'))).orThrow();
+    seeder.dispose();
+    const store = open(root.root, { index: new HidingIndex() });
+    expect(
+      await scripted(store).ingestItem({
+        id: 'i',
+        content: { candidates: [candidate(noteKind, 'cand', 'apple')] }
+      })
+    ).toSucceedAndSatisfy((r: IIngestItemResult) =>
+      expect(r.records[0]).toMatchObject({ disposition: 'written', resolution: { verdict: 'new' } })
+    );
+    expect(
+      await scripted(store).ingestItem({
+        id: 'j',
+        content: {
+          candidates: [candidate(noteKind, 'linker', 'pear')],
+          edges: [edge(k('linker'), k('secret'))]
+        }
+      })
+    ).toFailWith(/edge target 'knowledge\/secret' resolves to neither/);
+  });
+
+  test('a record the index hides when written after open is neither a duplicate nor an edge target', async () => {
+    const store = open(countedRoot('memory').root, { index: new HidingIndex() });
+    (await store.put(hidden('secret', 'apple'))).orThrow();
+    expect(
+      await scripted(store).ingestItem({
+        id: 'i',
+        content: { candidates: [candidate(noteKind, 'cand', 'apple')] }
+      })
+    ).toSucceedAndSatisfy((r: IIngestItemResult) =>
+      expect(r.records[0]).toMatchObject({ disposition: 'written', resolution: { verdict: 'new' } })
+    );
+    expect(
+      await scripted(store).ingestItem({
+        id: 'j',
+        content: {
+          candidates: [candidate(noteKind, 'linker', 'pear')],
+          edges: [edge(k('linker'), k('secret'))]
+        }
+      })
+    ).toFailWith(/edge target 'knowledge\/secret' resolves to neither/);
+  });
+});
+
+describe('ingest verdict targets the orchestrator codec refuses', () => {
+  const knowledgeCodec = new KnowledgeIdentityCodec();
+  /** Places notes as KnowledgeIdentityCodec does, but refuses the entity id 'bad'. */
+  const refusing: IIdentityCodec = {
+    encode: (id: EntityId) => (id === 'bad' ? fail(`codec refuses '${id}'`) : knowledgeCodec.encode(id)),
+    decode: (scope, stem) => knowledgeCodec.decode(scope, stem),
+    verifyRoundTrip: (scope, stem) => knowledgeCodec.verifyRoundTrip(scope, stem)
+  };
+  const vector = (): Float32Array => Float32Array.from([1, 0]);
+
+  async function ingestWith(verdict: 'duplicate-of' | 'supersede'): Promise<Result<IIngestItemResult>> {
+    const vectorIndex = InMemoryCosineIndex.create().orThrow();
+    const embed: MemoryEmbedder = () => Promise.resolve(succeed(vector()));
+    const store = open(countedRoot('memory').root, { vectorIndex, embed });
+    (
+      await scripted(store).ingestItem({
+        id: 's',
+        content: { candidates: [candidate(noteKind, 'bad', 'apple pie')] }
+      })
+    ).orThrow();
+    return MemoryIngestOrchestrator.create({
+      store,
+      registry: registry(),
+      codecs: new Map<Kind, IIdentityCodec>([[noteKind, refusing]]),
+      classifier: { classify: () => Promise.resolve(succeed({ kind: noteKind })) },
+      extractor: { extract: () => Promise.resolve(succeed([candidate(noteKind, 'cand', 'apple tart')])) },
+      relationExtractor: { relate: () => Promise.resolve(succeed([])) },
+      vectorIndex,
+      embed,
+      entityResolver: { resolve: () => Promise.resolve(succeed({ verdict, target: k('bad') })) }
+    })
+      .orThrow()
+      .ingestItem({ id: 'i', content: 'x' });
+  }
+
+  // On main every item scoped every stored record through the orchestrator's codecs, so a refused
+  // id failed the item before any verdict was acted on.
+  test('a duplicate-of naming a record whose id the codec refuses fails the item', async () => {
+    expect(await ingestWith('duplicate-of')).toFailWith(
+      /ingest 'i': duplicate-of target 'knowledge\/bad': .*codec refuses 'bad'/
+    );
+  });
+
+  test('a supersede naming a record whose id the codec refuses fails the item', async () => {
+    expect(await ingestWith('supersede')).toFailWith(
+      /ingest 'i': supersede target 'knowledge\/bad': .*codec refuses 'bad'/
+    );
   });
 });

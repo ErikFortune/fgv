@@ -135,8 +135,9 @@ the O(1) snapshot and per-scope selections; a leaner encoding (e.g. sharing the 
   slots and the sweep still list (once, at open). An accessor without `getChildItem` — the read-only
   zip tree, for one — still answers `getChild` by listing; it is O(1) on the filesystem, in-memory,
   `localStorage`, File System Access and HTTP accessors. On a case-insensitive or
-  Unicode-normalizing filesystem `lstat` resolves a name the way the filesystem does, so it can
-  match an entry the listing spells differently (TSDoc says so).
+  Unicode-normalizing directory `lstat` alone would match an entry the listing spells differently;
+  since round 3 the lookup detects that (a case-swapped or re-normalized spelling resolving to the
+  same entry) and only then confirms the spelling with a listing, so the answer is the listing's.
 - No cache, so no staleness: every lookup asks the backend.
 
 ### Ask 3 — don't read a cohort the policy ignores
@@ -199,7 +200,9 @@ actually touched:
   neighbours. A capped `MemoryCapCullPolicy` still reads the cohort and still fails.
 - **A stored `entityId` the orchestrator's codec rejects no longer fails every ingest.** On `main`
   every item scoped every stored record. Now a kind with no codec still fails every item with the
-  old message; a per-entity rejection surfaces only for records the item touches.
+  old message, and (since round 3) a verdict naming such a record as its target fails the item; a
+  rejection of a record the item touches only as a cohort member, edge target or cycle-graph node
+  no longer fails it.
 
 The orchestrator accepted these as improvements; they are disclosed in the change file.
 
@@ -331,6 +334,29 @@ export type IIngestedRecordResult = IResolvedIngestedRecordResult | INeighbourCo
   (including the same id in another scope) and rebuild. `MEMORY_FILE_EXTENSION` is declared once,
   in `storeFileAccess.ts`.
 - The optional fixture converter was not added (test-only data, read in one place).
+
+## Review round 3 — CodeRabbit findings on #803
+
+Each finding was checked against the code before any fix. The five behaviour findings all
+reproduced. Each got a test that failed first, then the fix; where the first red came from
+something else, the fix was also reverted to watch the test go red.
+
+| # | finding | reproduced? | evidence | fix |
+| --- | --- | --- | --- | --- |
+| 1 | single-name lookup ignores the open's identity rule on a case-insensitive FS | **yes** | `FsFileTreeAccessors.getChildItem` minted the item from the *requested* name, so `NOTE.md` holding id `note` passed `envelope.id === file.baseName` for a read of `note`, while the open walk (listed name `NOTE`) quarantined it. A store test emulating a case-insensitive volume (wrapping `fs.lstatSync`) served the record; red with the fix disabled, green with it | `getChildItem` now proves the spelling: if no case-swapped or NFC/NFD spelling resolves to the same entry (`dev`/`ino`), the directory distinguishes spellings and the lookup is exact (one extra `lstat` on the normal path); if one does, a listing confirms the spelling. That makes it `main`'s cost on such a directory, never more. **Not a stop-and-report:** the listing happens only on directories that fold spellings. **But note:** that includes default macOS and Windows volumes, where reads cost what `main`'s did |
+| 2 | snapshot vs an injected index that hides records | **yes** | `main`'s ingest snapshot was `this._store.list(scanEveryRecord())` (`orchestrator.ts:312` on `bdc629ed1`), and `list` selects from `this._index.entries()` (`fileTreeMemoryStore.ts:627`), so a hidden record was invisible to dedup and the edge graph. On the branch a hidden record was a `duplicate-of` target and a valid edge target; both tests red | The snapshot admits what the injected index's `entries()` admits: filtered at open (one O(records) pass) and checked per write against `entriesInScope` / the `entries()` filter. The store's own index admits all, so its write path pays nothing extra. Pinned at open and after a post-open write |
+| 3 | `duplicate-of` against a codec-refused target reports `deduped` | **yes** | `main` failed the item at its vault-wide scoping; the branch planned the verdict without resolving the target. Tests for `duplicate-of` and `supersede` red | Every target-bearing verdict resolves its target through the orchestrator's codec first; a refusal fails the item as `ingest '<id>': <verdict> target '<scope>/<id>': <codec message>` |
+| 4 | a released view keeps priors and opening `kinds` | **yes** | test red with the fix disabled (`release()` only stopped tracking) | `release()` clears the view's priors and `kinds` answers live once released, as the TSDoc says |
+| 5 | a neighbour conflict inherits a writable sibling's edges at the same address | **yes** | two candidates at `knowledge/shared`, one conflicting: the conflict's result listed the sibling's `shared → near` edge | The neighbour-conflict result has `edges: []` (it is never an edge source) |
+| 6 | the conflicted-address edge hazard is overstated | yes (doc) | the shared-address test shows such an edge is valid when a writable sibling holds the address | Qualified in the design note, `model.ts` and `_collapseRedirects`: it fails only if, after redirects, it resolves to neither a writable sibling nor an existing snapshot record |
+| 7 | "independent of vault size" overclaims; §4 omits earlier proposals | yes (doc) | the guard walks stored links **and** the proposals accepted earlier in the pass (`assertNoCyclesFrom`'s `added`), and a long stored chain makes that walk long | Wording used everywhere: **"Ingest does no whole-vault scan"** and cycle-guard work **"grows with the chain reachable from the proposed edges (stored links plus proposals already accepted in the pass), not with the vault"**. Applied to the design note (§0 and §4), `CAPABILITIES.md` and the change file |
+| 8 | `seq.vectors[body]` reads the prototype | yes (script) | `'constructor'` would resolve to `Object` | own-property check |
+| 9 | resolver bound to the first item with a matching tuple | yes (script) | `f1 'first truth'` occurs in i3 and i13 | bound to the active item, in the script and in the test's mirror of it. **Pinned output unchanged:** the fixed script reproduces `snapshotSequence.main.json` byte for byte on the branch's build on both trees, so `main` was not re-run |
+| 10 | temp dir leaked when setup fails | yes (script) | `mkdtempSync` succeeded before `DirectoryItem.create` | `root()` removes it if setup throws; `main()` cleans up in `finally` |
+
+Also in this round: the replay script reads `resolution?.verdict` (a neighbour conflict has none).
+`meta.yaml`'s `sourceLine` ("no longer scale with vault size") and `diverged` ("Three eager
+failures…") belong to the close-out commit and were left for the orchestrator.
 
 ## Deferred, with reasons
 

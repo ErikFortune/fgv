@@ -399,3 +399,59 @@ describe('store write path — selections by scope, not by vault', () => {
     expect(index.entriesCalls).toBe(0);
   });
 });
+
+describe('record read path (fs) — a directory that resolves names case-insensitively', () => {
+  const realLstat: typeof fs.lstatSync = fs.lstatSync;
+  let root: ICountedRoot;
+
+  beforeEach(async () => {
+    root = countedRoot('fs');
+    const seeder = open(root);
+    (await seeder.put(record(noteKind, 'note', 'lower-case id'))).orThrow();
+    seeder.dispose();
+    // The file holds id 'note' but is spelled NOTE.md, so the open walk refuses it.
+    const dir: string = path.join(root.diskPath as string, 'knowledge');
+    fs.renameSync(path.join(dir, 'note.md'), path.join(dir, 'NOTE.md'));
+    // Emulate a case-insensitive volume: an absent spelling resolves to the entry matching it
+    // ignoring case.
+    jest.spyOn(fs, 'lstatSync').mockImplementation(((
+      p: fs.PathLike,
+      options?: { readonly throwIfNoEntry?: boolean }
+    ) => {
+      const exact = realLstat(p, { throwIfNoEntry: false });
+      if (exact !== undefined) {
+        return exact;
+      }
+      const parent = path.dirname(String(p));
+      const wanted = path.basename(String(p)).toLowerCase();
+      const match = fs.existsSync(parent)
+        ? fs.readdirSync(parent).find((n) => n.toLowerCase() === wanted)
+        : undefined;
+      if (match !== undefined) {
+        return realLstat(path.join(parent, match));
+      }
+      return options?.throwIfNoEntry === false ? undefined : realLstat(p);
+    }) as typeof fs.lstatSync);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    root.cleanup();
+  });
+
+  test('a record the open quarantined for its spelling is not served by a read of its id', async () => {
+    const registry = BodyConverterRegistry.create().orThrow();
+    registry.register(noteKind, Converters.string);
+    const store = FileTreeMemoryStore.create({
+      root: root.root,
+      registry,
+      codecs: new Map<Kind, IIdentityCodec>([[noteKind, new KnowledgeIdentityCodec()]]),
+      onRecordError: 'skip'
+    }).orThrow();
+    expect(store.skippedRecords.map((s) => s.path)).toEqual(['knowledge/NOTE.md']);
+    expect(await store.getById(knowledge, 'note' as MemoryId)).toSucceedWith(undefined);
+    expect(await store.get(noteKind, 'note' as EntityId)).toSucceedWith(undefined);
+    expect(store.resolveRecord(knowledge, 'note' as MemoryId)).toSucceedWith(undefined);
+    store.dispose();
+  });
+});

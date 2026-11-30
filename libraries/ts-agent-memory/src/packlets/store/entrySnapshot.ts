@@ -84,7 +84,7 @@ export interface IExactBodyCohort {
  * @public
  */
 export interface IMemoryEntrySnapshot {
-  /** The kinds the index held at least one record of. */
+  /** The kinds the index held at least one record of (as of opening; live once released). */
   readonly kinds: ReadonlyArray<Kind>;
   /** The entry at a scope-qualified address. */
   get(target: IEdgeTarget): IIndexedMemoryEntry | undefined;
@@ -197,9 +197,13 @@ export class EntrySnapshotIndex {
   public open(): IMemoryEntrySnapshot {
     const view: IOpenView = { priors: new Map<string, ISlot | undefined>() };
     this._open.add(view);
-    const kinds: ReadonlyArray<Kind> = [...this._byKind.keys()];
+    const openingKinds: ReadonlyArray<Kind> = [...this._byKind.keys()];
+    let released: boolean = false;
+    const liveKinds = (): ReadonlyArray<Kind> => [...this._byKind.keys()];
     return {
-      kinds,
+      get kinds(): ReadonlyArray<Kind> {
+        return released ? liveKinds() : openingKinds;
+      },
       get: (target) => this._at(view, edgeTargetKey(target))?.entry,
       inScope: (scope) => this._select(view, this._byScope.get(scope), (s) => s.entry.scope === scope),
       exactBody: (scope, kind, key) => {
@@ -216,7 +220,10 @@ export class EntrySnapshotIndex {
       },
       entries: () => this._select(view, this._slots.keys(), () => true),
       release: () => {
+        // A released view answers live: it stops tracking writes and drops what it had tracked.
+        released = true;
         this._open.delete(view);
+        view.priors.clear();
       }
     };
   }

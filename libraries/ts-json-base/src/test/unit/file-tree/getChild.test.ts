@@ -106,6 +106,61 @@ describe('getChild / getChildItem', () => {
     });
   });
 
+  describe('filesystem that resolves names case-insensitively', () => {
+    let at: string;
+    let hal: FsFileTreeAccessors;
+    const realLstat: typeof fs.lstatSync = fs.lstatSync;
+
+    beforeEach(() => {
+      at = fs.mkdtempSync(path.join(os.tmpdir(), 'fgv-getchild-ci-'));
+      fs.writeFileSync(path.join(at, 'NOTE.md'), 'upper');
+      fs.mkdirSync(path.join(at, 'Knowledge'));
+      fs.writeFileSync(path.join(at, 'plain.md'), 'plain');
+      hal = new FsFileTreeAccessors({ prefix: at, mutable: true });
+      // Emulate a case-insensitive directory (as on default macOS or Windows volumes): a name that is
+      // absent as spelled resolves to the entry that matches it ignoring case.
+      jest.spyOn(fs, 'lstatSync').mockImplementation(((
+        p: fs.PathLike,
+        options?: { readonly throwIfNoEntry?: boolean }
+      ) => {
+        const exact = realLstat(p, { throwIfNoEntry: false });
+        if (exact !== undefined) {
+          return exact;
+        }
+        const dir = path.dirname(String(p));
+        const wanted = path.basename(String(p)).toLowerCase();
+        const match = fs.existsSync(dir)
+          ? fs.readdirSync(dir).find((n) => n.toLowerCase() === wanted)
+          : undefined;
+        if (match !== undefined) {
+          return realLstat(path.join(dir, match));
+        }
+        return options?.throwIfNoEntry === false ? undefined : realLstat(p);
+      }) as typeof fs.lstatSync);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+      fs.rmSync(at, { recursive: true, force: true });
+    });
+
+    test('a name that only matches ignoring case is not a child, as the listing would not show it', () => {
+      const dir = DirectoryItem.create(at, hal).orThrow();
+      expect(dir.getChild('note.md')).toSucceedWith(undefined);
+      expect(dir.getChild('knowledge')).toSucceedWith(undefined);
+      expect(listed(dir, 'note.md')).toBeUndefined();
+    });
+
+    test('the name as listed is still found', () => {
+      const dir = DirectoryItem.create(at, hal).orThrow();
+      for (const name of ['NOTE.md', 'Knowledge', 'plain.md']) {
+        expect(dir.getChild(name)).toSucceedAndSatisfy((item: FileTreeItem | undefined) =>
+          expect(shape(item)).toEqual(listed(dir, name))
+        );
+      }
+    });
+  });
+
   describe('in-memory', () => {
     function tree(): { hal: InMemoryTreeAccessors; root: DirectoryItem } {
       const t = inMemory(

@@ -176,7 +176,9 @@ export interface IIngestMergeConflict extends IMemoryWriteConflict {
  * candidates similar to it conflict repeatedly.
  *
  * The candidate is not offered to the relation extractor, and is not redirected anywhere the way a
- * `duplicate-of` candidate is, so a stage-5 edge naming its address fails the whole item.
+ * `duplicate-of` candidate is, so a stage-5 edge naming its address fails the whole item unless,
+ * after redirects, that address still resolves to a writable sibling (another candidate at the same
+ * address) or an existing record in the snapshot.
  * @public
  */
 export interface IIngestNeighbourConflict {

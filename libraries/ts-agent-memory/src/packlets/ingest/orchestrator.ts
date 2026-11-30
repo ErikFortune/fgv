@@ -525,16 +525,35 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
         )}' is kind '${target.envelope.kind}' but the candidate is kind '${candidate.envelope.kind}'`
       );
     }
-    if (verdict.verdict === 'merge-into') {
-      // Re-address the write to the target's entity, carrying the target record so
-      // stage 6 can UNION its existing tags/links (never overwrite them).
-      const targetEntityId: EntityId = target.envelope.entityId;
-      // The merge target is a stored record of the candidate's own kind, whose codec
-      // just encoded the candidate, so the re-resolve (needed for the full codec
-      // result: scope + idStem + isVersioned) carries the codec's own message if a
-      // codec refuses the stored entity id.
-      return this._resolveAddress(targetEntityId, target.envelope.kind).onSuccess((targetAddr) =>
-        Convert.memoryId.convert(targetAddr.idStem).onSuccess((refId) =>
+    // Every target is addressed through this orchestrator's codec, as every stored record was
+    // before a snapshot existed: a target whose entity id the codec refuses is a misconfiguration
+    // that fails the item, whichever verdict named it.
+    const targetEntityId: EntityId = target.envelope.entityId;
+    return this._resolveAddress(targetEntityId, target.envelope.kind)
+      .withErrorFormat(
+        (msg) =>
+          `ingest '${item.id}': ${verdict.verdict} target '${MemoryIngestOrchestrator._formatTarget(
+            verdict.target
+          )}': ${msg}`
+      )
+      .onSuccess((targetAddr) => {
+        if (verdict.verdict !== 'merge-into') {
+          // duplicate-of | supersede: write under the candidate's own address.
+          return Convert.memoryId.convert(addr.idStem).onSuccess((refId) =>
+            succeed<ICandidatePlan>({
+              kind: 'verdict',
+              candidate,
+              writeAddress: addr,
+              writeEntityId: candidate.envelope.entityId,
+              refId,
+              refTarget: { scope: addr.scope, id: refId },
+              verdict
+            })
+          );
+        }
+        // Re-address the write to the target's entity, carrying the target's envelope so stage 6
+        // can UNION its existing tags/links (never overwrite them).
+        return Convert.memoryId.convert(targetAddr.idStem).onSuccess((refId) =>
           succeed<ICandidatePlan>({
             kind: 'verdict',
             candidate,
@@ -546,21 +565,8 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
             mergeTarget: target.envelope,
             mergeExpected: MemoryIngestOrchestrator._expectedAt(target, targetAddr, snapshot)
           })
-        )
-      );
-    }
-    // duplicate-of | supersede: write under the candidate's own address.
-    return Convert.memoryId.convert(addr.idStem).onSuccess((refId) =>
-      succeed<ICandidatePlan>({
-        kind: 'verdict',
-        candidate,
-        writeAddress: addr,
-        writeEntityId: candidate.envelope.entityId,
-        refId,
-        refTarget: { scope: addr.scope, id: refId },
-        verdict
-      })
-    );
+        );
+      });
   }
 
   /**
@@ -843,7 +849,8 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
    *
    * A candidate whose layer-2 neighbour moved (`'neighbour-moved'` conflict) is **not** redirected:
    * there is no record it collapsed into, and it is withheld from `relate` like a duplicate. An
-   * extractor edge naming its address therefore resolves to nothing and fails the whole item, as an
+   * extractor edge naming its address fails the whole item — unless that address still resolves to a
+   * writable sibling (another candidate at the same address) or an existing snapshot record — as an
    * edge sourced from a collapsed candidate does. That is deliberate: dropping the edge would persist
    * a graph the host never related, with nothing in the result to say an edge went missing.
    *
@@ -928,19 +935,20 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     allEdges: ReadonlyArray<ICandidateEdge>,
     written: Map<string, number>
   ): Promise<Result<IIngestedRecordResult>> {
-    const refKey: string = edgeTargetKey(plan.refTarget);
-    const myEdges: ReadonlyArray<ICandidateEdge> = allEdges.filter((e) => edgeTargetKey(e.source) === refKey);
     if (plan.kind === 'neighbour-conflict') {
       // No write and no verdict: a neighbour the resolver would have judged moved under it. The
-      // `id` is the candidate's own, so a host retrying by `id` never touches the neighbour.
+      // `id` is the candidate's own, so a host retrying by `id` never touches the neighbour. It was
+      // never offered to `relate`, so no edge is its — even one a sibling at the same address owns.
       return succeed<IIngestedRecordResult>({
         candidate: plan.candidate,
         disposition: 'conflict',
         id: plan.refId,
-        edges: myEdges,
+        edges: [],
         conflict: plan.conflict
       });
     }
+    const refKey: string = edgeTargetKey(plan.refTarget);
+    const myEdges: ReadonlyArray<ICandidateEdge> = allEdges.filter((e) => edgeTargetKey(e.source) === refKey);
     if (plan.verdict.verdict === 'duplicate-of') {
       // No write: the existing target satisfied the candidate. The target id is a
       // typed field of the narrowed `duplicate-of` verdict — no cast, no guard.

@@ -125,6 +125,20 @@ describe('EntrySnapshotIndex', () => {
     expect(view.get({ scope: knowledge, id: 'f' as MemoryId })?.envelope.id).toBe('f');
   });
 
+  test('a view released after a write answers live, priors and kinds included', () => {
+    const view: IMemoryEntrySnapshot = index.open();
+    index.put(item('a', 'changed')).orThrow();
+    index.delete({ scope: knowledge, id: 'b' as MemoryId }).orThrow();
+    // While open, the changed record's prior answers (after the live entries, as documented).
+    expect(ids(view.exactBody(knowledge, noteKind, key('alpha')).matches)).toEqual(['c', 'a']);
+    view.release();
+    index.put(item('o', 'x', knowledge, otherKind)).orThrow();
+    expect(view.get({ scope: knowledge, id: 'b' as MemoryId })).toBeUndefined();
+    expect(ids(view.exactBody(knowledge, noteKind, key('alpha')).matches)).toEqual(['c']);
+    expect(ids(view.exactBody(knowledge, noteKind, key('changed')).matches)).toEqual(['a']);
+    expect(view.kinds).toEqual([noteKind, otherKind]);
+  });
+
   test('a rewritten record moves to the end of its groupings, as MemoryIndex orders it', () => {
     index.put(item('a', 'alpha')).orThrow();
     const view: IMemoryEntrySnapshot = index.open();

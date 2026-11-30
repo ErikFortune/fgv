@@ -32,6 +32,7 @@ import {
   MemoryScopeKey,
   RankProjector,
   isTemporalIdentityCodec,
+  edgeTargetKey,
   isVersionCurrent,
   selectCurrentVersion
 } from '../types';
@@ -43,7 +44,12 @@ import {
 } from '../converters';
 import { VectorMaintenance } from './vectorMaintenance';
 import { IDerivedStateCoverage } from './coverage';
-import { EntrySnapshotIndex, IMemoryEntrySnapshot, keyedMemoryEntry } from './entrySnapshot';
+import {
+  EntrySnapshotIndex,
+  IKeyedMemoryEntry,
+  IMemoryEntrySnapshot,
+  keyedMemoryEntry
+} from './entrySnapshot';
 import { computeCoverage } from './storeCoverage';
 import { codecFor, resolveIdentity, verifyLoadedIdentity, verifyOccupantKind } from './storeIdentity';
 import {
@@ -375,6 +381,8 @@ interface IInternalParams {
   readonly scopes: IScopeCoding;
   readonly clock: () => number;
   readonly index: IMemoryIndex;
+  /** Whether `index` was supplied by the caller, whose `entries()` may admit fewer records. */
+  readonly indexInjected: boolean;
   readonly observers: ReadonlyArray<IMemoryObserver>;
   readonly logger: Logging.ILogger;
   readonly vectorIndex?: IVectorIndex;
@@ -420,6 +428,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
   private readonly _clock: () => number;
   private readonly _index: IMemoryIndex;
   private readonly _snapshots: EntrySnapshotIndex; // copy-on-write lookups, patched with `_index`
+  private readonly _indexInjected: boolean;
   private readonly _hasher: Hash.Crc32Normalizer;
   private readonly _observations: ObservationFanout;
   /** Record- and fragment-vector maintenance; every operation is best-effort. */
@@ -450,6 +459,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
     this._scopes = params.scopes;
     this._clock = params.clock;
     this._index = params.index;
+    this._indexInjected = params.indexInjected;
     this._snapshots = EntrySnapshotIndex.create().orThrow();
     this._hasher = new Hash.Crc32Normalizer();
     this._observations = new ObservationFanout(params.observers, params.clock, (m) => this._warnSwallowed(m));
@@ -532,6 +542,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
                 },
                 clock: params.clock ?? Date.now,
                 index,
+                indexInjected: params.index ? true : false,
                 observers: params.observers ?? [],
                 logger,
                 vectorIndex: params.vectorIndex,
@@ -1172,7 +1183,10 @@ export class FileTreeMemoryStore implements IMemoryStore {
           .onSuccess(() => this._index.patch('put', { scope, record }))
           .onSuccess(() => {
             const read: unknown = parseMemoryFile(raw, this._registry).orDefault(record).body;
-            return this._snapshots.put(keyedMemoryEntry({ scope, envelope: record.envelope }, read));
+            const keyed: IKeyedMemoryEntry = keyedMemoryEntry({ scope, envelope: record.envelope }, read);
+            return this._admits(scope, record.envelope.id)
+              ? this._snapshots.put(keyed).onSuccess(() => succeed(true))
+              : this._snapshots.delete({ scope, id: record.envelope.id }).onSuccess(() => succeed(true));
           })
       )
       .onSuccess(() => succeed(record));
@@ -1636,6 +1650,28 @@ export class FileTreeMemoryStore implements IMemoryStore {
   }
 
   /**
+   * Whether the index admits `(scope, id)` to its `entries()`. The snapshot behind
+   * `openEntrySnapshot` holds exactly those records, as a whole-vault `list` over the index would;
+   * the store's own index admits every record it is patched with, so only an injected one is asked.
+   */
+  private _admits(scope: MemoryScopeKey, id: MemoryId): boolean {
+    return !this._indexInjected || this._entriesInScope(scope).some((entry) => entry.envelope.id === id);
+  }
+
+  /** The open walk's records the index admits (all of them, for the store's own index). */
+  private _admitted(items: ReadonlyArray<IKeyedMemoryEntry>): ReadonlyArray<IKeyedMemoryEntry> {
+    if (!this._indexInjected) {
+      return items;
+    }
+    const admitted: ReadonlySet<string> = new Set(
+      this._index.entries().map((entry) => edgeTargetKey({ scope: entry.scope, id: entry.envelope.id }))
+    );
+    return items.filter((item) =>
+      admitted.has(edgeTargetKey({ scope: item.entry.scope, id: item.entry.envelope.id }))
+    );
+  }
+
+  /**
    * Every entry in `scope`, from the index's own scope lookup when it has one (the default
    * `MemoryIndex` does) so a write's selections cost its scope, else by filtering `entries()`.
    */
@@ -1907,7 +1943,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
     return collectRecordEntries(this._root, [], context).onSuccess((items) =>
       this._index
         .rebuild(items.map((item) => item.entry))
-        .onSuccess(() => this._snapshots.rebuild(items))
+        .onSuccess(() => this._snapshots.rebuild(this._admitted(items)))
         .onSuccess(() => {
           for (const { entry } of items) {
             this._seqs.observe(entry.envelope.seq);

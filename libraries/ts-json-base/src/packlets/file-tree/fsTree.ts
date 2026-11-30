@@ -65,6 +65,35 @@ function _isWithin(outer: string, inner: string): boolean {
 }
 
 /**
+ * The spellings a case-insensitive or Unicode-normalizing directory treats as `name`: its
+ * case-swapped form and its NFC and NFD forms, where they differ from `name`.
+ */
+function _spellingVariants(name: string): ReadonlyArray<string> {
+  const swapped = Array.from(name, (c) => (c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase())).join(
+    ''
+  );
+  return [...new Set([swapped, name.normalize('NFC'), name.normalize('NFD')])].filter((v) => v !== name);
+}
+
+/**
+ * Whether the entry `lstat` found for `name` in `dir` is listed under exactly that spelling.
+ *
+ * @remarks
+ * A case-insensitive or normalizing directory resolves a lookup to an entry spelled differently, so
+ * finding an entry does not prove the listing holds `name`. Where no other spelling of `name`
+ * resolves to the same entry, the directory distinguishes spellings and the lookup found `name`
+ * itself — the ordinary case, one extra `lstat` at most. Where one does, the directory folds
+ * spellings, and only a listing can say which one is on disk.
+ */
+function _spelledExactly(dir: string, name: string, found: fs.Stats): boolean {
+  const aliased = _spellingVariants(name).some((variant) => {
+    const other = fs.lstatSync(path.join(dir, variant), { throwIfNoEntry: false });
+    return other !== undefined && other.dev === found.dev && other.ino === found.ino;
+  });
+  return !aliased || fs.readdirSync(dir).includes(name);
+}
+
+/**
  * The real path of `p`, symbolic links followed, without any policy applied.
  */
 function _realPathOf(p: string): Result<string> {
@@ -539,6 +568,10 @@ export class FsFileTreeAccessors<TCT extends string = string>
           // Absent — but only if the directory itself is there, since a listing of a missing path
           // fails rather than coming back empty. (A parent that is a file already threw ENOTDIR.)
           fs.statSync(absolutePath);
+          return undefined;
+        }
+        if (!_spelledExactly(absolutePath, name, stat)) {
+          // Found under another spelling: the listing shows that spelling, not this one.
           return undefined;
         }
         if (stat.isDirectory()) {
