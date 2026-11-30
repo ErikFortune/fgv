@@ -553,3 +553,14 @@ Test log is not clobbered: its `wc -c` and its NUL-stripped size are equal (7877
 
 ts-json-base and ts-agent-memory: 100 % on all four metrics; `fixlint`/`lint` clean; no `c8 ignore`.
 
+
+## Gate (round 7, on `d9ba4e553`)
+
+Repo-wide, foreground, from the repo root.
+
+| run | log | exit | `not met\|Operations failed\|error TS\|Jest tests? failed\|ERR_PNPM\|FAILURE` | `-i warning` | banner |
+|---|---|---|---|---|---|
+| `rush rebuild` | `/home/user/ingest-gate-rebuild.log` | 0 | 0 | 1 (tracked-symlink notice only) | `SUCCESS: 36 operations` |
+| `rush test` | `/home/user/ingest-gate-test.log` | 0 | 0 | 1 (tracked-symlink notice only) | `SUCCESS: 35 operations` |
+
+Test log is not clobbered: its `wc -c` and its NUL-stripped size are equal (7878 bytes each).
