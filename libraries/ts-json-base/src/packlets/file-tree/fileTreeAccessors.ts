@@ -369,10 +369,14 @@ export interface IFileTreeDirectoryItem<TCT extends string = string> {
    * name differs from `name` in case or normalization form is not returned, exactly as a `find` over
    * the listing by name would not return it. On a filesystem a lookup lists nothing on macOS and
    * Windows (the spelling is confirmed from the entry's native real path, and only an unreadable
-   * real path falls back to a listing) or, for an ASCII name, in an ordinary Linux directory (one
-   * probe under the name's ASCII case swap finds no alias; a name without letters is not probed). A
-   * Linux directory that folds spellings (ext4 `casefold`) is listed, as is any name with a non-ASCII
-   * character on Linux — rare, since record ids and file names are ASCII in practice.
+   * real path falls back to a listing) or in an ordinary Linux directory (one probe under the name
+   * with its ASCII letters case-swapped shows the directory does not fold). A Linux directory that
+   * folds spellings (ext4 `casefold`) is listed, as is a name with no ASCII letter on Linux — rare,
+   * since record ids and file names hold letters in practice. A name too long to look up, or whose
+   * lookup is refused permission, is decided by the listing too.
+   *
+   * One known divergence: in a directory the process may search but not read, a lookup finds an entry
+   * the listing cannot show (the listing fails there). No per-lookup readability check is made.
    * @param name - The child's name, a single path segment.
    * @returns `Success` with the child or `undefined`, or `Failure` when the directory cannot be read.
    */
@@ -661,7 +665,9 @@ export interface IFileTreeAccessors<TCT extends string = string> {
    * Optional, so existing accessors are unaffected; a caller without it lists the directory instead
    * (as {@link FileTree.DirectoryItem.getChild | DirectoryItem.getChild} does). An implementation must
    * agree with its own `getChildren` on every name, including the entries a listing hides and, on a
-   * case-insensitive or Unicode-normalizing filesystem, an entry listed under another spelling.
+   * case-insensitive or Unicode-normalizing filesystem, an entry listed under another spelling. A
+   * name that is not one segment directly beneath `dirPath` (on Windows, one holding a `:`) is never
+   * a child: the answer is `undefined`, and nothing is looked up.
    * @param dirPath - Path of the directory.
    * @param name - The child's name, a single path segment.
    * @returns `Success` with the child or `undefined`, or `Failure` when `dirPath` cannot be read as

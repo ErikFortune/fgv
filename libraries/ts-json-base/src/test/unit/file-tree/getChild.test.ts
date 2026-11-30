@@ -116,6 +116,51 @@ describe('getChild / getChildItem', () => {
       }
     );
 
+    test('a name too long to look up is decided by the listing, as absent', () => {
+      const dir = DirectoryItem.create(at, hal).orThrow();
+      expect(dir.getChild('x'.repeat(300))).toSucceedWith(undefined);
+      expect(hal.getChildItem(path.join(at, 'missing'), 'x'.repeat(300))).toFail();
+    });
+
+    test.each(['EACCES', 'EPERM'])('a child lstat refused with %s is decided by the listing', (code) => {
+      const realLstat: typeof fs.lstatSync = fs.lstatSync;
+      jest.spyOn(fs, 'lstatSync').mockImplementation(((p: fs.PathLike, options?: fs.StatSyncOptions) => {
+        if (path.dirname(String(p)) === at) {
+          throw Object.assign(new Error(`${code}: refused, lstat '${String(p)}'`), { code });
+        }
+        return realLstat(p, options);
+      }) as typeof fs.lstatSync);
+      const dir = DirectoryItem.create(at, hal).orThrow();
+      expect(dir.getChild('file.md')).toSucceedAndSatisfy((item: FileTreeItem | undefined) =>
+        expect(shape(item)).toEqual(listed(dir, 'file.md'))
+      );
+      expect(dir.getChild('sub')).toSucceedAndSatisfy((item: FileTreeItem | undefined) =>
+        expect(item?.type).toBe('directory')
+      );
+      expect(dir.getChild('absent')).toSucceedWith(undefined);
+      expect(dir.getChild('dir-link')).toSucceedWith(undefined);
+    });
+
+    test('a parent that is not a directory fails as the listing does, even when the child reads absent', () => {
+      const realLstat: typeof fs.lstatSync = fs.lstatSync;
+      const parent = path.join(at, 'file.md');
+      jest
+        .spyOn(fs, 'lstatSync')
+        .mockImplementation(((p: fs.PathLike, options?: fs.StatSyncOptions) =>
+          path.dirname(String(p)) === parent ? undefined : realLstat(p, options)) as typeof fs.lstatSync);
+      const listing = hal.getChildren(parent);
+      expect(listing).toFail();
+      expect(hal.getChildItem(parent, 'x')).toFailWith(listing.message);
+    });
+
+    test('a drive-relative name on Windows is never a child, and is not looked up', () => {
+      jest.spyOn(os, 'platform').mockReturnValue('win32');
+      const dir = DirectoryItem.create(at, hal).orThrow();
+      const lstat = jest.spyOn(fs, 'lstatSync');
+      expect(dir.getChild('C:file.md')).toSucceedWith(undefined);
+      expect(lstat).not.toHaveBeenCalled();
+    });
+
     test('is confined like the listing', () => {
       const verified = new FsFileTreeAccessors({ prefix: at, absolutePathPolicy: 'verified' });
       expect(verified.getChildren(path.join(at, '..'))).toFailWith(/outside the tree prefix/);
@@ -126,19 +171,28 @@ describe('getChild / getChildItem', () => {
   describe('filesystem that resolves names case-insensitively', () => {
     let at: string;
     let hal: FsFileTreeAccessors;
-    const onDisk: ReadonlyArray<string> = ['NOTE.md', 'Knowledge', 'plain.md', '\u0131NOTE.md', '2024'];
+    let onDisk: string[];
     const realLstat: typeof fs.lstatSync = fs.lstatSync;
     const realRealpath: typeof fs.realpathSync.native = fs.realpathSync.native;
 
     /** The on-disk spelling a case-insensitive directory resolves `p`'s last component to. */
     function folded(p: string): string | undefined {
-      const wanted = path.basename(p).toLowerCase();
-      const match = path.dirname(p) === at ? onDisk.find((n) => n.toLowerCase() === wanted) : undefined;
+      const wanted = foldKey(path.basename(p));
+      const match = path.dirname(p) === at ? onDisk.find((n) => foldKey(n) === wanted) : undefined;
       return match === undefined ? undefined : path.join(at, match);
+    }
+
+    /** A casefold key: compatibility-decomposed, the soft hyphen ignored, lower-cased. */
+    function foldKey(name: string): string {
+      return name
+        .normalize('NFKD')
+        .replace(/\u00ad/g, '')
+        .toLowerCase();
     }
 
     beforeEach(() => {
       at = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fgv-getchild-ci-')));
+      onDisk = ['NOTE.md', 'Knowledge', 'plain.md', '\u0131NOTE.md', '2024'];
       fs.writeFileSync(path.join(at, 'NOTE.md'), 'upper');
       fs.mkdirSync(path.join(at, 'Knowledge'));
       fs.writeFileSync(path.join(at, 'plain.md'), 'plain');
@@ -196,10 +250,13 @@ describe('getChild / getChildItem', () => {
             throw new Error('EACCES: permission denied');
           });
           const dir = DirectoryItem.create(at, hal).orThrow();
+          const expected = listed(dir, 'NOTE.md');
           const readdir = jest.spyOn(fs, 'readdirSync');
           expect(dir.getChild('note.md')).toSucceedWith(undefined);
+          expect(readdir).toHaveBeenCalled();
+          readdir.mockClear();
           expect(dir.getChild('NOTE.md')).toSucceedAndSatisfy((item: FileTreeItem | undefined) =>
-            expect(shape(item)).toEqual(listed(dir, 'NOTE.md'))
+            expect(shape(item)).toEqual(expected)
           );
           expect(readdir).toHaveBeenCalled();
         });
@@ -248,7 +305,7 @@ describe('getChild / getChildItem', () => {
         expect(readdir).toHaveBeenCalled();
       });
 
-      test('a name with no letters is looked up without a probe or a listing', () => {
+      test('a name with no ASCII letter is decided by the listing, without a probe', () => {
         const dir = DirectoryItem.create(at, hal).orThrow();
         const lstat = jest.mocked(fs.lstatSync);
         lstat.mockClear();
@@ -257,7 +314,16 @@ describe('getChild / getChildItem', () => {
           expect(item?.type).toBe('file')
         );
         expect(lstat.mock.calls.map((call) => path.basename(String(call[0])))).toEqual(['2024']);
-        expect(readdir).not.toHaveBeenCalled();
+        expect(readdir).toHaveBeenCalled();
+      });
+
+      test('a name with no ASCII letter that folds onto a differently spelled entry is not a child', () => {
+        // A soft hyphen (U+00AD) is ignored by case folding, so a stored `20\u00ad24` answers `2024`.
+        fs.renameSync(path.join(at, '2024'), path.join(at, '20\u00ad24'));
+        onDisk = onDisk.map((n) => (n === '2024' ? '20\u00ad24' : n));
+        const dir = DirectoryItem.create(at, hal).orThrow();
+        expect(dir.getChild('2024')).toSucceedWith(undefined);
+        expect(listed(dir, '2024')).toBeUndefined();
       });
     });
   });

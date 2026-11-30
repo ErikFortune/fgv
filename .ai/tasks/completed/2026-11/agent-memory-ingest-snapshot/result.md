@@ -137,10 +137,10 @@ the O(1) snapshot and per-scope selections; a leaner encoding (e.g. sharing the 
   `localStorage`, File System Access and HTTP accessors. On a case-insensitive or
   Unicode-normalizing directory `lstat` alone would match an entry the listing spells differently;
   since round 5 the lookup confirms the spelling without a listing on macOS and Windows (from the
-  entry's native real path; an unreadable real path falls back to a listing) and, for an ASCII name,
-  in an ordinary Linux directory (one probe under its ASCII case swap finds no alias; since round 6).
-  A Linux directory marked case-folding (ext4 `casefold`) is listed, as is a non-ASCII name on
-  Linux — as `main` listed every directory.
+  entry's native real path; an unreadable real path falls back to a listing) and in an ordinary
+  Linux directory (one probe under the name with its ASCII letters case-swapped shows the directory
+  does not fold; since round 7). A Linux directory marked case-folding (ext4 `casefold`) is listed,
+  as is a name with no ASCII letter on Linux — as `main` listed every directory.
 - No cache, so no staleness: every lookup asks the backend.
 
 ### Ask 3 — don't read a cohort the policy ignores
@@ -538,3 +538,18 @@ Repo-wide, foreground, from the repo root.
 | `rush test` | `/home/user/ingest-gate-test.log` | 0 | 0 | 1 (tracked-symlink notice only) | `SUCCESS: 35 operations` |
 
 Test log is not clobbered: its `wc -c` and its NUL-stripped size are equal (7877 bytes each).
+
+## Review round 7 — CodeRabbit on #803 @ `d03bd3be3`
+
+| # | finding | reproduced? | evidence | change |
+|---|---|---|---|---|
+| A | Linux probe misses an ignorable stored spelling (4738972004) | **yes** | `20\u00ad24` stored (soft hyphen, ignored by casefold), `2024` looked up: the "no letters, accept" branch returned it. Red against `d03bd3be3`; the emulation's fold key is now NFKD + soft hyphen dropped + lower-cased | The rule moved from the name to the directory: swap only the ASCII letters and `lstat` that; in a casefold directory it has the same folded key, so it reaches the same `dev`/`ino` whatever the stored spelling (`ıNOTE.md`, a soft hyphen, KELVIN SIGN) and the listing decides; otherwise the lookup stands (an ordinary directory matches bytes exactly). A hard link from the swapped name only costs a listing. A name with no ASCII letter is decided by the listing (rare). The non-ASCII branch is gone. The argument is at `_spelledExactly`. Tests: `2024` → undefined over `20\u00ad24`; an entry really named `2024` found via the listing with no probe; `ınote.md` still undefined (now via the probe); an ordinary ASCII name lists nothing on the linux, darwin and win32 paths |
+| B | `ENAMETOOLONG` fails instead of missing (4738972025) | **yes** | a 300-character name failed with ENAMETOOLONG | an `lstat` failing with `ENAMETOOLONG` is decided by the listing (via `captureFsResult`'s errno): a successful miss in a readable directory, a failure where the listing fails |
+| C | `EACCES` asymmetry (same comment) | **yes** (by spy — the container runs as root, so permissions cannot refuse it natively) | an `lstat` throwing `EACCES`/`EPERM` failed the lookup while the listing could answer | decided by the listing (the item comes from the listing, so its type is the `Dirent`'s). The reverse — a directory searchable but not readable, where `lstat` finds what the listing cannot show — is documented as a known divergence in the `getChild` TSDoc and `CAPABILITIES.md`, with no per-lookup readability check |
+| D | a non-directory parent can read as an empty directory (4738972037) | **not natively on Linux** — `lstat` beneath a file throws `ENOTDIR`, which already failed; reproduced by a spy that answers the child as absent | with that spy the lookup succeeded with `undefined` while `getChildren` failed | the absent-child branch requires `statSync(parent).isDirectory()`; otherwise the listing decides, so the failure *is* `getChildren`'s (the test asserts the same message). The comment claiming ENOTDIR was already thrown is gone |
+| E | Windows drive-relative names (4738972012) | **yes** (with `os.platform()` spied to `win32`) | `C:file.md` reached `lstat` | `_isChildName` rejects, before any `lstat`, a name that is not one segment, that `path.isAbsolute` accepts, that holds `:` on win32, or whose resolved path's `dirname` is not the parent. **Choice: `undefined`, not a failure** — such a name can never be a listed child, so `undefined` is exactly what a `find` over `getChildren` gives. The `path.win32` resolution itself cannot be exercised on this posix host; the test drives the `:` rule through the platform spy, and on posix the `dirname` check is reached by every lookup (always equal) |
+| F | snapshot order under an injected index (outside-diff, fileTreeMemoryStore.ts) | **yes** | a `ReversingIndex` over two equal-body records `a`, `b`: main's first match is `b` (the index's first), the snapshot answered `a` (walk order). Red before the fix | `_admitted` builds the snapshot in the injected index's `entries()` order. Documented in the store's `index` TSDoc and `CAPABILITIES.md`. (Ordering is not part of `IMemoryIndex`'s contract; this matches main at open, as asked) |
+| G | test oracle (4738972045) | **yes** | the darwin fallback test called `listed()` — which lists — after installing the `readdirSync` spy, so its "listing used" assertion held trivially | the expected item is computed before the spy, and the spy is asserted after each lookup and cleared between them |
+
+ts-json-base and ts-agent-memory: 100 % on all four metrics; `fixlint`/`lint` clean; no `c8 ignore`.
+

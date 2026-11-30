@@ -194,8 +194,9 @@ export interface IFileTreeMemoryStoreCreateParams {
    * view.
    *
    * The snapshot behind {@link IMemoryStore.openEntrySnapshot | openEntrySnapshot}
-   * mirrors an injected index's membership per record: as of open, and for each
-   * record as that record is written or deleted. An index whose membership of one
+   * mirrors an injected index's membership per record: as of open (in the index's
+   * `entries()` order, so equal bodies tie-break as a whole-vault `list` would), and
+   * for each record as that record is written or deleted. An index whose membership of one
    * record depends on writes to another (say, "only the newest record") is outside
    * the {@link IMemoryIndex} contract, and a record it has since hidden may still
    * match in the snapshot.
@@ -1665,17 +1666,22 @@ export class FileTreeMemoryStore implements IMemoryStore {
     return !this._indexInjected || this._entriesInScope(scope).some((entry) => entry.envelope.id === id);
   }
 
-  /** The open walk's records the index admits (all of them, for the store's own index). */
+  /**
+   * The open walk's records the index admits, in the index's `entries()` order — the order a
+   * whole-vault `list` over it would give, so a first match among equal bodies is the same record.
+   * The store's own index admits all of them in walk order.
+   */
   private _admitted(items: ReadonlyArray<IKeyedMemoryEntry>): ReadonlyArray<IKeyedMemoryEntry> {
     if (!this._indexInjected) {
       return items;
     }
-    const admitted: ReadonlySet<string> = new Set(
-      this._index.entries().map((entry) => edgeTargetKey({ scope: entry.scope, id: entry.envelope.id }))
+    const walked: ReadonlyMap<string, IKeyedMemoryEntry> = new Map(
+      items.map((item) => [edgeTargetKey({ scope: item.entry.scope, id: item.entry.envelope.id }), item])
     );
-    return items.filter((item) =>
-      admitted.has(edgeTargetKey({ scope: item.entry.scope, id: item.entry.envelope.id }))
-    );
+    return this._index
+      .entries()
+      .map((entry) => walked.get(edgeTargetKey({ scope: entry.scope, id: entry.envelope.id })))
+      .filter((item): item is IKeyedMemoryEntry => item !== undefined);
   }
 
   /**

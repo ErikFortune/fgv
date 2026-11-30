@@ -133,6 +133,38 @@ class HidingIndex implements IMemoryIndex {
   }
 }
 
+/** A faithful index that answers `entries()` in reverse — ordering is not part of the contract. */
+class ReversingIndex implements IMemoryIndex {
+  private readonly _inner: MemoryIndex = MemoryIndex.create().orThrow();
+  public rebuild(entries: ReadonlyArray<IIndexedMemoryEntry>): Result<number> {
+    return this._inner.rebuild(entries);
+  }
+  public patch(op: MemoryIndexPatchOp, entry: IIndexedMemoryRecord): Result<IIndexedMemoryRecord> {
+    return this._inner.patch(op, entry);
+  }
+  public entries(): ReadonlyArray<IIndexedMemoryEntry> {
+    return [...this._inner.entries()].reverse();
+  }
+  public get(target: IEdgeTarget): IIndexedMemoryEntry | undefined {
+    return this._inner.get(target);
+  }
+  public byKind(kind: Kind): ReadonlyArray<IIndexedMemoryEntry> {
+    return this._inner.byKind(kind);
+  }
+  public byTag(tag: Tag): ReadonlyArray<IIndexedMemoryEntry> {
+    return this._inner.byTag(tag);
+  }
+  public byRecency(): ReadonlyArray<IIndexedMemoryEntry> {
+    return this._inner.byRecency();
+  }
+  public byRank(): ReadonlyArray<IIndexedMemoryEntry> {
+    return this._inner.byRank();
+  }
+  public backlinks(target: IEdgeTarget): ReadonlyArray<IEdgeTarget> {
+    return this._inner.backlinks(target);
+  }
+}
+
 function open(root: FileTree.IMutableFileTreeDirectoryItem, options: IOpenOptions = {}): FileTreeMemoryStore {
   return FileTreeMemoryStore.create({
     root,
@@ -834,6 +866,44 @@ describe('ingest snapshot under an injected index', () => {
         }
       })
     ).toFailWith(/edge target 'knowledge\/secret' resolves to neither/);
+  });
+
+  // On main the snapshot was `list(scanEveryRecord())`, in the index's `entries()` order, so the
+  // first of two equal-body records was the first the index named.
+  test("equal-body duplicates resolve to the first record in the injected index's order", async () => {
+    const plain = (id: string, body: string): IMemoryRecord<unknown> => ({
+      ...hidden(id, body),
+      envelope: { ...hidden(id, body).envelope, tags: [] }
+    });
+    const root = countedRoot('memory');
+    const seeder = open(root.root);
+    (await seeder.put(plain('a', 'apple'))).orThrow();
+    (await seeder.put(plain('b', 'pear'))).orThrow();
+    seeder.dispose();
+    // Give 'b' the body of 'a' behind the store's back: its own write path would collapse the two.
+    const file = root.root
+      .getChildren()
+      .orThrow()
+      .find((c): c is FileTree.IFileTreeDirectoryItem => c.type === 'directory' && c.name === 'knowledge')
+      ?.getChildren()
+      .orThrow()
+      .find((c): c is FileTree.IFileTreeFileItem => c.type === 'file' && c.name === 'b.md');
+    if (file === undefined || !FileTree.isMutableFileItem(file)) {
+      throw new Error('expected a mutable record file for b');
+    }
+    file.setRawContents(file.getRawContents().orThrow().replace('pear', 'apple')).orThrow();
+
+    const store = open(root.root, { index: new ReversingIndex() });
+    const first: string = (await store.listEntries()).orThrow()[0].envelope.id;
+    expect(first).toBe('b');
+    expect(
+      await scripted(store).ingestItem({
+        id: 'i',
+        content: { candidates: [candidate(noteKind, 'cand', 'apple')] }
+      })
+    ).toSucceedAndSatisfy((r: IIngestItemResult) =>
+      expect(r.records[0].resolution).toEqual({ verdict: 'duplicate-of', target: k(first) })
+    );
   });
 
   test('a record the index hides when written after open is neither a duplicate nor an edge target', async () => {
