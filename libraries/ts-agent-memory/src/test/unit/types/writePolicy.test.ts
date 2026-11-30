@@ -4,6 +4,7 @@
  */
 
 import '@fgv/ts-utils-jest';
+import { fail, succeed } from '@fgv/ts-utils';
 import {
   EntityId,
   IEdgeTarget,
@@ -60,10 +61,16 @@ describe('KnowledgeLwwPolicy', () => {
 
   describe('admit', () => {
     test('always accepts (last-write-wins, no cap)', () => {
-      expect(policy.admit(makeRecord(), [])).toSucceedWith({ decision: 'accept' });
-      expect(policy.admit(makeRecord(), [makeRecord(), makeRecord()])).toSucceedWith({
+      expect(policy.admit(makeRecord(), () => succeed([]))).toSucceedWith({ decision: 'accept' });
+      expect(policy.admit(makeRecord(), () => succeed([makeRecord(), makeRecord()]))).toSucceedWith({
         decision: 'accept'
       });
+    });
+
+    test('never reads the cohort', () => {
+      const cohort = jest.fn(() => succeed([makeRecord()]));
+      expect(policy.admit(makeRecord(), cohort)).toSucceed();
+      expect(cohort).not.toHaveBeenCalled();
     });
   });
 
@@ -240,20 +247,24 @@ describe('MemoryCapCullPolicy', () => {
     test('accepts unconditionally when no cap is configured', () => {
       const policy = MemoryCapCullPolicy.create({ mutableFields: memoryFields }).orThrow();
       const cohort = [memoryRecord('turn-0', 1), memoryRecord('turn-1', 2), memoryRecord('turn-2', 3)];
-      expect(policy.admit(memoryRecord('turn-3', 4), cohort)).toSucceedWith({ decision: 'accept' });
+      expect(policy.admit(memoryRecord('turn-3', 4), () => succeed(cohort))).toSucceedWith({
+        decision: 'accept'
+      });
     });
 
     test('accepts while the cohort is below the cap', () => {
       const policy = MemoryCapCullPolicy.create({ maxRecords: 3, mutableFields: memoryFields }).orThrow();
       const cohort = [memoryRecord('turn-0', 1), memoryRecord('turn-1', 2)];
-      expect(policy.admit(memoryRecord('turn-2', 3), cohort)).toSucceedWith({ decision: 'accept' });
+      expect(policy.admit(memoryRecord('turn-2', 3), () => succeed(cohort))).toSucceedWith({
+        decision: 'accept'
+      });
     });
 
     test('culls the single oldest (by created ascending) when the cohort is at the cap', () => {
       const policy = MemoryCapCullPolicy.create({ maxRecords: 3, mutableFields: memoryFields }).orThrow();
       // Deliberately out of created order to prove the sort, not the input order.
       const cohort = [memoryRecord('turn-c', 30), memoryRecord('turn-a', 10), memoryRecord('turn-b', 20)];
-      expect(policy.admit(memoryRecord('turn-new', 40), cohort)).toSucceedWith({
+      expect(policy.admit(memoryRecord('turn-new', 40), () => succeed(cohort))).toSucceedWith({
         decision: 'cull-oldest',
         evict: ['turn-a' as MemoryId]
       });
@@ -268,10 +279,24 @@ describe('MemoryCapCullPolicy', () => {
         memoryRecord('turn-d', 40)
       ];
       // cohort 4, cap 2 → evict 4 - 2 + 1 = 3 oldest, leaving 1 + the incoming = 2.
-      expect(policy.admit(memoryRecord('turn-new', 50), cohort)).toSucceedWith({
+      expect(policy.admit(memoryRecord('turn-new', 50), () => succeed(cohort))).toSucceedWith({
         decision: 'cull-oldest',
         evict: ['turn-a' as MemoryId, 'turn-b' as MemoryId, 'turn-c' as MemoryId]
       });
+    });
+
+    test('never reads the cohort when no cap is configured', () => {
+      const policy = MemoryCapCullPolicy.create({ mutableFields: memoryFields }).orThrow();
+      const cohort = jest.fn(() => succeed([memoryRecord('turn-0', 1)]));
+      expect(policy.admit(memoryRecord('turn-1', 2), cohort)).toSucceedWith({ decision: 'accept' });
+      expect(cohort).not.toHaveBeenCalled();
+    });
+
+    test('a capped policy passes a cohort read failure through', () => {
+      const policy = MemoryCapCullPolicy.create({ maxRecords: 2, mutableFields: memoryFields }).orThrow();
+      expect(policy.admit(memoryRecord('turn-1', 2), () => fail('cohort unreadable'))).toFailWith(
+        /cohort unreadable/
+      );
     });
   });
 

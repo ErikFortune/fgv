@@ -4,6 +4,7 @@
  */
 
 import '@fgv/ts-utils-jest';
+import { succeed } from '@fgv/ts-utils';
 import {
   EntityId,
   IMemoryEnvelope,
@@ -47,8 +48,8 @@ describe('TemporalVersionedPolicy', () => {
 
   describe('admit', () => {
     test("always accepts (invalidate-don't-delete: never culls)", () => {
-      expect(policy.admit(makeRecord(), [])).toSucceedWith({ decision: 'accept' });
-      expect(policy.admit(makeRecord(), [makeRecord(), makeRecord()])).toSucceedWith({
+      expect(policy.admit(makeRecord(), () => succeed([]))).toSucceedWith({ decision: 'accept' });
+      expect(policy.admit(makeRecord(), () => succeed([makeRecord(), makeRecord()]))).toSucceedWith({
         decision: 'accept'
       });
     });
