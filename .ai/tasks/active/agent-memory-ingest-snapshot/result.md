@@ -357,3 +357,13 @@ export type IIngestedRecordResult = IResolvedIngestedRecordResult | INeighbourCo
   `lint` clean; no `c8 ignore` added (P3-2 is awaiting a decision, see above).
 - `rush change --verify --target-branch origin/main`: both change files found.
 - `verify-capability-docs.mjs`: 0 failed.
+
+## Gate (round 2, on `132d5f9eb`)
+
+- `rebuild` → `/home/user/ingest-gate-rebuild.log`: 0 matches for
+  `not met|Operations failed|error TS|Jest tests? failed|ERR_PNPM|FAILURE`; 1 warning line, the
+  tracked-symlink notice; `SUCCESS: 36 operations`.
+- `test` → `/home/user/ingest-gate-test.log`: 0 matches; 1 warning line, the same notice;
+  `SUCCESS: 35 operations`, `NO OP: 1` (12 min 5 s).
+- `ts-agent-memory` 100 % on all four metrics; `fixlint` no changes; `lint` clean; no `c8 ignore`
+  added. `rush change --verify`: both change files found. `verify-capability-docs.mjs`: 0 failed.
