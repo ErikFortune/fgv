@@ -427,7 +427,7 @@ describe('hoistNullableOptionals over both nullable spellings', () => {
   });
 
   test('the hoist reads the respelled node: a respelled optional stays nullable and is hoisted', () => {
-    // A strict lane never respells today; this pins that the combination is safe if one ever does.
+    // No strict lane respells; this pins that the combination is safe if one does.
     expect(
       adaptWireSchema(withOptional.toJson(), 'anthropic-json-outputs', { providerId: 'anthropic' })
     ).toSucceedAndSatisfy((adapted) => {

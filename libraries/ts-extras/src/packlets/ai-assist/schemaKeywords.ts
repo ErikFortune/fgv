@@ -262,7 +262,7 @@ export const openAiFamilySchemaKeywords: JsonSchema.SchemaKeywordCapabilities = 
  *
  * A nullable enum is sent as emitted (`nullableEnum: 'pass'`). Observed, not documented: a consumer
  * sent `{ "type": ["string", "null"], "enum": ["supports", "contradicts", null] }` as a forced
- * tool's `input_schema` and it was accepted (PersonAIlity's report, 2026-11-30, against
+ * tool's `input_schema` and it was accepted (an observed request, 2026-11-30, against
  * claude-sonnet-5-5) — the same node JSON outputs rejects. The limitation that rejects it is
  * documented for "JSON outputs and strict tool use", and this adapter never sets `strict`.
  * @internal
@@ -310,7 +310,7 @@ export const anthropicToolsSchemaKeywords: JsonSchema.SchemaKeywordCapabilities 
  *
  * A nullable enum is **respelled** as `anyOf` (`nullableEnum: 'anyOf'`). Observed: the emitted
  * `{ "type": ["string", "null"], "enum": ["supports", "contradicts", null] }` is rejected with a
- * 400 (PersonAIlity's report, 2026-11-30, against claude-sonnet-5-5):
+ * 400 (an observed request, 2026-11-30, against claude-sonnet-5-5):
  *
  * ```
  * output_config.format.schema: Invalid schema: Enum value 'supports' does not match declared type '['string', 'null']'

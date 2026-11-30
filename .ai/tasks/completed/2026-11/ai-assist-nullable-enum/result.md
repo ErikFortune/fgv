@@ -82,3 +82,16 @@ To check the regression tests, the Anthropic JSON-outputs table entry was revert
   - `samples/testbed`'s wire probe has no nullable-enum row. Adding one would turn the Anthropic
     numeric/boolean inference into live evidence.
 - `code-reviewer` was not run, per the kickoff.
+
+## Independent review (orchestrator)
+
+No P1 or P2. The P3s were handled as follows:
+
+- **CAPABILITIES wording** now says "verified wire" and names the unverified-gateway gap.
+- **Comment wording:** the consumer-specific and temporal wording in comments is removed.
+- **Left as is:**
+  - `default` beside `anyOf` on Anthropic was never probed live; the documented annotations cover it.
+  - The equivalence oracle shares `fromJson`; correctness was checked by inspection.
+  - The combinator/`$defs` walk is a pre-existing limit, documented, and unreachable through `toJson()`.
+
+Gate (worker, on `825231a14`): rebuild `SUCCESS: 36`, test `SUCCESS: 35`, 0 errors, the tracked-symlink notice only.
