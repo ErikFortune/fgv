@@ -28,42 +28,52 @@ large enough to matter, which is a finding to record and attribute, not a thresh
 
 ## AFTER — this branch
 
-`node perf/ingestScaling.js 0,100,1000 memory,fs` on the gated tree (`cd4400ead` lib), same machine:
+`node perf/ingestScaling.js 0,100,1000,5000 memory,fs` on `2867abdd0`'s build, same machine:
 
 | tree | N claims | records after | ms/claim item | getChildren/item | entries listed/item | child lookups/item | file reads/item | KB read/item |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| memory | 0 | 61 | 1.63 | 0.0 | 0.0 | 4.6 | 0.0 | 0.0 |
-| memory | 100 | 183 | 1.08 | 0.0 | 0.0 | 4.6 | 0.0 | 0.0 |
-| memory | 1000 | 1281 | 0.75 | 0.0 | 0.0 | 4.6 | 0.0 | 0.0 |
-| fs | 0 | 61 | 2.28 | 0.0 | 0.0 | 4.6 | 0.0 | 0.0 |
-| fs | 100 | 183 | 2.92 | 0.0 | 0.0 | 4.6 | 0.0 | 0.0 |
-| fs | 1000 | 1281 | 2.48 | 0.0 | 0.0 | 4.6 | 0.0 | 0.0 |
+| memory | 0 | 61 | 2.02 | 0.0 | 0.0 | 4.6 | 0.0 | 0.0 |
+| memory | 100 | 183 | 1.14 | 0.0 | 0.0 | 4.6 | 0.0 | 0.0 |
+| memory | 1000 | 1281 | 0.55 | 0.0 | 0.0 | 4.6 | 0.0 | 0.0 |
+| memory | 5000 | 6161 | 0.70 | 0.0 | 0.0 | 4.6 | 0.0 | 0.0 |
+| fs | 0 | 61 | 1.98 | 0.0 | 0.0 | 4.6 | 0.0 | 0.0 |
+| fs | 100 | 183 | 2.22 | 0.0 | 0.0 | 4.6 | 0.0 | 0.0 |
+| fs | 1000 | 1281 | 2.22 | 0.0 | 0.0 | 4.6 | 0.0 | 0.0 |
+| fs | 5000 | 6161 | 2.16 | 0.0 | 0.0 | 4.6 | 0.0 | 0.0 |
 
-**Prediction 1 — held.** Entries listed are 0 and file reads 0 per claim item at every N on both
+**Prediction 1 — held.** Entries listed and file reads per claim item are 0 at every N on both
 trees (BEFORE: 17 796 → 1 119 571 entries, 158 → 1 292 reads from N=100 to N=1000). What remains
-is 4.6 single-name lookups per item (path segments of the item's own writes), also constant.
-**Prediction 2 — held.** ms/claim item from N=100 to N=1000: memory 1.08 → 0.75, fs 2.92 → 2.48
-(BEFORE: 39 → 1 300 and 73 → 3 225). At N=1000 that is ~1 700x faster in memory and ~1 300x on disk.
-The N=0 rows are slightly slower than N=100 because they include JIT warm-up of the first probe.
+is 4.6 single-name lookups per item, the path segments of the item's own writes, constant.
+**Prediction 2 — held.** ms/claim item from N=100 to N=1000: memory 1.14 → 0.55, fs 2.22 → 2.22
+(BEFORE: 39 → 1 300 and 73 → 3 225). The N=0 rows carry JIT warm-up of the first probe.
+
+**Against the ask's headline at N=5000** (its arm A, mean per claim `ingestItem`): unpatched
+19 075 ms in memory and 101 260 ms on disk; with both of its harness patches 211 / 242 ms. Here:
+**0.70 ms in memory and 2.16 ms on disk**, with no listings and no reads. A 50-claim document goes
+from ~16 min / ~85 min to ~35 ms / ~110 ms.
 
 Attribution, measured as each ask landed (memory, N=100 / N=1000 ms per item): Ask 2 alone
 39 / 1 300 → 20 / 139 with listings at 0 but reads still 158 / 1 292; Asks 1+2 → 1.1 / 1.8 with
 reads 4.9 / 40.9 (the default policy's admission cohort, growing with `ent` records in `knowledge/`);
 all three → reads 0.
 
-## Gate
+## Resident memory
 
-- `node common/scripts/install-run-rush.js rebuild` → `/home/user/ingest-gate-rebuild.log`:
-  0 matches for `not met|Operations failed|error TS|Jest tests? failed|ERR_PNPM|FAILURE`; 1 warning
-  line, the known tracked-symlink notice; `SUCCESS: 36 operations`.
-- `node common/scripts/install-run-rush.js test` → `/home/user/ingest-gate-test.log`: 0 matches;
-  1 warning line, the same notice; `SUCCESS: 35 operations`, `NO OP: 1`.
-- `ts-agent-memory` and `ts-json-base`: 100 % statements / branches / functions / lines; `fixlint`
-  changed nothing; `lint` clean; no `c8 ignore` added (the one directive in the diff's context is
-  pre-existing and unchanged).
-- `rush change --verify --target-branch origin/main`: both change files found (`minor` each,
-  `ts-agent-memory`'s prefixed `BREAKING:`).
-- `verify-capability-docs.mjs`: 0 failed.
+`node --expose-gc perf/residentMemory.js 50 1 800` (800 stored records of 1 KiB; `main` cannot seed
+1 500 within eight minutes, its writes being quadratic), store-open delta:
+
+| | `main` (`bdc629ed1`) | branch |
+| --- | --- | --- |
+| store open, 800 records | 0.6 MiB | 1.1 MiB (1.2 MiB before the slot restructure) |
+
+A direct attribution on an 800-record open (heap with each structure populated vs emptied): ~815 B
+per record on `main`, ~1 450 B on the branch. Of the ~635 B added, **~480 B is the snapshot side
+index** (a slot per record, its address key and map entry, two set memberships, a one-element body
+array), **28 B the `MemoryIndex` per-scope map**, and ~125 B I could not attribute. Bodies are still
+not retained. Dropping the per-slot closures (P3-3) saved ~0.1 MiB at this size; slots now hold the
+group sets and member array they are filed in, and nothing derived per record. This is the cost of
+the O(1) snapshot and per-scope selections; a leaner encoding (e.g. sharing the address key with
+`MemoryIndex`) is a possible follow-up, not needed for the asks.
 
 ## What shipped, per ask
 
@@ -87,7 +97,15 @@ all three → reads 0.
   scope, `'entity'` narrowing) to the envelopes it returns — **no body is read**, for `'content'`
   and `'entity'` kinds alike. A non-string stored body in the cohort still fails the pass with the old
   message. Verdict targets, `_expectedAt`, and edge-target existence are snapshot lookups. Layer-2
-  reads exactly the records of the hits the vector index returned (`resolveRecord`).
+  reads exactly the records of the hits the vector index returned (`resolveRecord`), and compares each
+  with its snapshot `seq`: a hit rewritten or deleted since the snapshot — **by a host hook earlier in
+  the same item or by a concurrent caller** — makes the candidate a `'conflict'` (no resolver call,
+  no write; `conflict` = snapshot `seq` vs current or `'absent'`; `resolution` reported as `'new'`
+  because no verdict was reached). Such a candidate is not offered to the relation extractor.
+- **Codec agreement.** Each candidate's address must match the scope `store.resolveIdentity` gives
+  for the same `(kind, entityId)`; a disagreement fails the item loudly instead of silently dropping
+  records out of the cohort and the cycle graph (both are keyed by the store's scope). Checked per
+  candidate rather than once at create, because a codec's scope depends on the entity id.
 - **Cycle guard.** New `assertNoCyclesFrom(successors, proposed)`; the array-form `assertNoCycles`
   is kept and built on it. The orchestrator passes the snapshot's stored `links` as the successor
   function, so the DFS visits only what the proposed edges reach. Scoped nodes, self-loop and
@@ -101,7 +119,7 @@ all three → reads 0.
 
 ### Ask 2 — one record read is O(1) directory operations
 
-- `getItem` is already O(1) on every backend the store runs on, **but is not listing-equivalent on
+- `getItem` is already O(1) on the filesystem and in-memory accessors (and those built on them), **but is not listing-equivalent on
   the filesystem**: it `stat`s and follows a symbolic link the listing hides, and the store's
   symlink-refusal contract (durability suite) depends on the listing's view. So `ts-json-base`
   gains, additively, `IFileTreeDirectoryItem.getChild?(name)` and
@@ -113,7 +131,11 @@ all three → reads 0.
   `get`, `getById`, `resolveRecord`, `list`/`_materialize`, the cohort, eviction, both deletes),
   `resolveScopeDir`, `ensureScopeDir`, `createListedDirectory`'s post-create check, `writePlain`,
   the atomic-write re-read, `deleteRecordFile`, and reconcile's `_rewriteEnvelope`. Open, the seq
-  slots and the sweep still list (once, at open).
+  slots and the sweep still list (once, at open). An accessor without `getChildItem` — the read-only
+  zip tree, for one — still answers `getChild` by listing; it is O(1) on the filesystem, in-memory,
+  `localStorage`, File System Access and HTTP accessors. On a case-insensitive or
+  Unicode-normalizing filesystem `lstat` resolves a name the way the filesystem does, so it can
+  match an entry the listing spells differently (TSDoc says so).
 - No cache, so no staleness: every lookup asks the backend.
 
 ### Ask 3 — don't read a cohort the policy ignores
@@ -126,87 +148,130 @@ all three → reads 0.
   `ts-agent-memory-sqlite-vec`, `samples/` or `tools/`); no test double reads the argument, so none
   could silently pick up `Function.length`.
 
+### Beyond the asks: a write's selections are per scope
+
+Review round 1 found the docs overclaimed: stage 6's puts still scanned `_index.entries()` for
+content-hash dedup, the admission cohort, and a versioned entity's history and current version.
+`IMemoryIndex` gains an optional `entriesInScope(scope)`, which `MemoryIndex` serves from a
+per-scope map maintained beside its others (same relative order as `entries()`); the store uses it
+for all four and filters `entries()` only for an injected index that lacks it — which keeps the
+index-injection suite's "a hiding index changes write semantics" pins true. The open-time walk moved
+to `storeOpenWalk.ts` to make room (`fileTreeMemoryStore.ts` is now ~1 925 lines). Each write also
+re-parses the file it serialized, once, to key the body as a read will return it.
+
 ## Check-then-write windows
 
 **Ingest, per item.** All checks run in stages 3b–5 against one snapshot opened at the top of
-`_processCandidates`; every write is in stage 6, after `release()`. So nothing the item writes can
-change a check's answer — the snapshot could not see it even if it were still open.
+`_processCandidates`; the orchestrator's own writes are all in stage 6, after `release()`. Writes by
+**a host hook (resolver, embedder) or a concurrent caller** can land while the snapshot is open;
+none changes a snapshot answer.
 
 | # | check | reads | the write after it relies on | re-checked at the write? |
 | --- | --- | --- | --- | --- |
-| 1 | stored kinds scopable | `snapshot.kinds` (at open) | every touched record can be addressed | no — as before |
+| 1 | codec agreement, stored kinds scopable | `store.resolveIdentity`; `snapshot.kinds` (at open) | every touched record is addressed where the store keeps it | no — a codec change mid-item is not a supported operation |
 | 2 | layer-1 exact dedup | `snapshot.exactBody` envelopes (at open) | the candidate duplicates no live cohort record | yes, partly: the store's own content dedup / same-id no-op run under its write lock, live |
-| 3 | layer-2 neighbours | snapshot envelope (at open) + the hit's record body (**live**, `resolveRecord`) | the resolver judged the record it was shown | the verdict's target is re-validated in #4 |
-| 4 | verdict target exists, same kind; merge `expected` | `snapshot.get` / `inScope` (at open) | the target exists at the snapshot `seq` | yes for `merge-into`: `put(…, { expected })` under the write lock → `'conflict'` (pinned by the existing "target written after the snapshot" test); this pass's own earlier write is carried in `written`, as before |
-| 5 | edge target exists | `snapshot.get` (at open) | the link points at a record | no — a concurrent delete before stage 6 leaves a dangling link, the same window the old start-of-pass snapshot had |
-| 6 | cycle guard | snapshot `links` (at open) + proposed edges | the persisted graph stays a DAG | no — a concurrent ingest that closes a cycle between this item's open and its write is not seen; the old snapshot had the identical window |
+| 3 | layer-2 neighbours | snapshot envelope (at open) + the hit's record (**live**, `resolveRecord`) | the resolver judged the record the write is conditioned on | **yes, before the resolver runs**: a hit whose live `seq` differs from the snapshot's, or that is gone, makes the candidate a `'conflict'` and the resolver is not called — whether a host hook in this item or a concurrent caller moved it |
+| 4 | verdict target exists, same kind; merge `expected` | `snapshot.get` / `inScope` (at open) | the target exists at the snapshot `seq` | yes for `merge-into`: `put(…, { expected })` under the write lock → `'conflict'`; this pass's own earlier write is carried in `written`, as before |
+| 5 | edge target exists | `snapshot.get` (at open) | the link points at a record | no — a write between the snapshot and stage 6 that deletes the target leaves a dangling link; the old start-of-pass snapshot had the same window |
+| 6 | cycle guard | snapshot `links` (at open) + proposed edges | the persisted graph stays a DAG | no — a cycle closed by a write between the snapshot and stage 6 is not seen; the same window as before |
 
-The one **behaviour difference** is #3 under concurrency: the old pass handed the resolver the
-record body as of its snapshot; this one reads the hit's body when the hit is found, so a record
-rewritten by another caller between the item's start and its layer-2 step is shown at its newer body
-(and a record deleted in between is not offered at all). The `merge-into` that follows is still
-conditional on the snapshot `seq`, so it is a `'conflict'`, not an overwrite, either way.
+There is no remaining case where the resolver sees a body that disagrees with the precondition its
+verdict is written under (#3 closes the gap the first round left open).
 
 **Store.** `put`'s same-id read → expectation check → content dedup → admission → persist all run
 under the write lock, unchanged; the lazy cohort is invoked inside `admit`, still under the lock.
-The snapshot index is patched synchronously beside `_index.patch`, so there is no instant at which
-an opened view could see one and not the other. The read path holds no cache.
+The snapshot index is patched synchronously beside `_index.patch`, so no opened view can see one and
+not the other. The read path holds no cache.
+
+## Failures main surfaced that the branch no longer does
+
+The old pass read the whole vault on every item and the old put read the whole admission cohort,
+so any unreadable record anywhere failed them. Each of these now fails only when the record is
+actually touched:
+
+- **An out-of-band corrupted or removed record no longer fails unrelated ingests.** On `main`,
+  `list(scanEveryRecord())` read every file per item, so one corrupt or vanished file failed every
+  `ingestItem`. Now an item fails on it only if it is that item's layer-2 hit (a read failure names
+  it), a merge target, or a same-id `put`.
+- **A corrupt sibling under an LWW policy no longer fails `put`.** On `main` every flat put
+  materialized the admission cohort, so a corrupt record anywhere in the scope failed writes to its
+  neighbours. A capped `MemoryCapCullPolicy` still reads the cohort and still fails.
+- **A stored `entityId` the orchestrator's codec rejects no longer fails every ingest.** On `main`
+  every item scoped every stored record. Now a kind with no codec still fails every item with the
+  old message; a per-entity rejection surfaces only for records the item touches.
+
+The orchestrator accepted these as improvements; they are disclosed in the change file.
 
 ## Tests
 
-- `ingest/ingestSnapshot.test.ts` — **equivalence**: one 10-item sequence (content- and
-  entity-scoped duplicates, temporal versions and a re-ingest of the current version, a stem shared
-  across `knowledge`/`conversations`, a redirected edge, a cycle through stored edges, a cycle within
-  one item's proposals, a cross-scope edge a stem-conflating guard would reject) ingested into a
-  store with the live snapshot and into one whose snapshot is a **whole-vault re-read immediately
-  before each item** — the old data source — on memory and fs; per-item outcomes and the full stored
-  trees must match, and the outcomes are also pinned. **Cycle guard**: a cycle closed through stored
-  links three hops deep; an edge off the chain; `'off'`; a self-loop; cross-scope stems as two
-  nodes. A rejected pass reads and lists nothing. Layer-2 gaps (unreadable hit, vanished hit, hit not
-  in the snapshot) and a codec-disagreement cohort exclusion.
-- `store/readPath.test.ts` — **one row per former listing call site, on memory and fs**: each
-  operation lists nothing with 40 siblings per scope, and a write / delete / write-after-delete is
-  seen by the very next read. The symlink cases (record file, scope directory) stay invisible to
-  reads. The list-fallback for a directory item without `getChild`. Lazy cohort: an uncapped policy
-  reads no sibling; a capped one reads its cohort (+1: the eviction's own read). **Verified by
-  reverting call sites one at a time**: `_readRecord` → every row that reads through it went red;
-  `_rewriteEnvelope` → only the rank-reconcile rows; `ensureScopeDir` → only the write rows.
-- `store/entrySnapshot.test.ts` — copy-on-write answers across writes, deletes, rewrites and a
-  rebuild; release; ordering; kinds; and on a real store, a body keyed as read (a trimming
-  converter) both on write and at open.
-- `ts-json-base` `file-tree/getChild.test.ts` — `getChild` agrees with the listing on files,
-  directories, file and directory links, a dangling link and absent names; fails where the listing
-  fails; confined like it; in-memory incl. a child created later; the listing fallback.
+- `ingest/ingestSnapshot.test.ts`:
+  - **Against `main`.** `fixtures/snapshotSequence.json` is a plain-data sequence (content- and
+    entity-scoped duplicates, temporal versions, a re-ingest of the current version and of a
+    superseded body, a stem shared across `knowledge`/`conversations`, a redirected edge, a cycle
+    through stored edges, a cycle within one item's proposals, a resolver-driven `merge-into`, a
+    resolver-driven `supersede`), with layer-2 wired on every item.
+    `replay-sequence.js` (in this directory) replayed it on `origin/main` at `bdc629ed1` in a
+    temporary worktree; `fixtures/snapshotSequence.main.json` pins `main`'s per-item outcomes and the
+    sha256 of every stored file. The test replays it on the branch, memory and fs, and requires
+    both to match. **Main and the branch agreed on every item and file on both trees** (also
+    checked with the same script before the fixture was written).
+  - A second store whose snapshot is a whole-vault re-read before each item must agree item by item
+    and file by file (proves the side index; the `main` fixture proves the rewrite).
+  - Cycle guard: through stored links three hops deep, within one item's proposals, off the chain,
+    `'off'`, self-loop, cross-scope stems as two nodes. A rejected pass reads and lists nothing.
+  - Layer-2: a neighbour a host hook (the resolver) **rewrote** before a later candidate's layer-2 is
+    a conflict with `expected`/`current` seqs and the resolver is not called again; the same for a
+    neighbour a hook **deleted** (`current: 'absent'`, with a vector index the store does not
+    maintain, since a store delete also removes the vector); an unreadable neighbour fails naming it;
+    a hit the snapshot lacks is not offered.
+  - Codec agreement: a store that files the kind elsewhere fails the item loudly; a misfiled snapshot
+    entry is excluded from the cohort. Test doubles are a small `DelegatingStore`, not
+    `Object.create` over a real store.
+- `store/readPath.test.ts` — one row per former listing call site, memory and fs (each operation
+  lists nothing with 40 siblings per scope; a write / delete / write-after-delete is seen by the next
+  read); symlinked record file and scope directory stay invisible; the list fallback; the lazy
+  cohort. **New:** one row per scope selection (content dedup, capped cohort, versioned put, get,
+  delete) with an injected index that counts `entries()` calls and must see none. Verified by
+  reverting call sites one at a time: `_readRecord`, `_rewriteEnvelope`, `ensureScopeDir` (first
+  round) and `_findByContentHash` (this round) each turned exactly their own rows red.
+- `store/entrySnapshot.test.ts` — copy-on-write answers across writes, deletes, rewrites, rebuild;
+  release; order; kinds; a body keyed as read, on write and at open.
+- `ts-json-base` `file-tree/getChild.test.ts` — `getChild` against the listing on files,
+  directories, links, a dangling link and absent names; failures; confinement; in-memory; fallback.
 - `types/writePolicy.test.ts` — LWW and uncapped cap-cull never call the cohort; a capped policy
   passes a cohort failure through.
 
-**Edited existing assertions: none.** Edited existing *fixtures*, each because a contract moved:
+**Edited existing assertions: none.** Existing *fixtures* adapted to moved contracts:
 `orchestrator.test.ts` `mockStore` gains `openEntrySnapshot`, and its two tests that drove the old
-snapshot through `list` now drive `openEntrySnapshot` (the "list down" failure, and the non-string
-stored body, seeded into an `EntrySnapshotIndex`) with their assertions unchanged;
+snapshot through `list` drive `openEntrySnapshot` instead (assertions unchanged);
 `memoryTools.test.ts`'s two hand-built stores gain `openEntrySnapshot`; the policy unit tests pass
 the cohort as a thunk.
 
+## Review round 1 — dispositions
+
+- P2-1 layer-2 conflict, P2-2 `main`-pinned fixtures, P2-3 per-scope selections, P2-4 disclosure:
+  done as above.
+- P3-1 codec agreement: done, per candidate (see Ask 1).
+- **P3-2 not applied — needs a decision.** `Crc32Normalizer.computeHash({ kind, body })` cannot fail
+  for a string body (probed: lone surrogate, NUL, a symbol `kind` — all succeed), so a distinct
+  "hasher failed" path would be an unreachable branch, coverable only with
+  `/* c8 ignore next N - defensive: Crc32Normalizer cannot fail on { string, string } */`. Either
+  approve that directive, or keep the current behaviour (the impossible failure folds into
+  "unkeyable", `bodyType 'string'`).
+- P3-3 resident memory measured (above); closures dropped. P3-4 `release()` TSDoc; P3-5/6 cycle
+  guard appends and loops; P3-7 case/normalization TSDoc on `getChild` / `getChildItem`; P3-8
+  per-backend wording; P3-9 layer-2 as filter → `mapResults`; P3-10 `IPlannedItem`; P3-11
+  `DelegatingStore`; P3-12 `state.md` drift fixed (the never-built layer-1 replay plan); P3-13
+  re-parse stated in the cost docs and change file.
+
 ## Deferred, with reasons
 
-- **O(records) envelope scans remain on the store's write path**: `_findByContentHash`, the
-  `_admissionCohort` selection, the versioned write/delete history, and `list`'s filter each filter
-  `_index.entries()`. CPU only (no listing, no file read), not in the ask ("not measured, not worth
-  filing until Asks 1–2 land"), and flat in the measurement to N=1000. The snapshot index's scope
-  grouping could serve them, but switching them changes first-match order under an injected custom
-  `IMemoryIndex`, whose order is not part of its contract — a separate decision.
-- **Per-entity scopability.** A stored record whose kind has a codec but whose `entityId` the
-  orchestrator's codec rejects is no longer detected vault-wide; only a kind with no codec is. Keeping
-  the old check would cost a codec call per stored record per item, which is the cost this stream
-  removes.
-- **Orchestrator/store codec disagreement.** Layer-1 asks the snapshot for the candidate's scope as
-  the *store* files it, then applies the orchestrator-codec scope check as before; a record the two
-  codec maps place in different scopes is now excluded rather than matched. The store's scope
-  invariant makes this unreachable when both are given the same codecs.
+- **`list({ scope | kind | tag })`, `coverage()`, `listScoped()` and reconcile** still walk
+  `entries()`: they are whole-selection reads by contract, not per-item write costs.
+- **Orchestrator/store codec disagreement within one scope.** Now detected for every candidate; a
+  stored record of another kind that the two codec maps would place differently is still keyed by
+  the store's scope (the store's scope invariant makes the store's answer the true one).
 - **Tie order under concurrency.** Within a grouping, a snapshot lists live entries in index order
   and then the priors of keys changed since it opened, so ties among identical bodies can order
-  differently from the old snapshot only when another caller wrote during the item.
-- **Open cost.** Each body is hashed once at open (CPU, no extra I/O, no retained body).
-- `fileTreeMemoryStore.ts` is at **1 999 / 2 000** lines (`max-lines`). The next addition there
-  needs an extraction first.
-- N=5000 was not run; the harness takes it (`node perf/ingestScaling.js 0,100,1000,5000`).
+  differently from a whole-vault read only when something wrote during the item.
+- **Open cost.** Each body is hashed once at open; ~480 B per record resident for the snapshot index.
