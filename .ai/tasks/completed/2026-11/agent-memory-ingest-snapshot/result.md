@@ -527,3 +527,14 @@ Test log is not clobbered: its `wc -c` and its NUL-stripped size are equal (7892
   scope, not the vault"), which are accurate, a test comment about an index projection, and the
   stream README, which the coordinator is updating.
 
+
+## Gate (round 6, on `023b8f17a`)
+
+Repo-wide, foreground, from the repo root.
+
+| run | log | exit | `not met\|Operations failed\|error TS\|Jest tests? failed\|ERR_PNPM\|FAILURE` | `-i warning` | banner |
+|---|---|---|---|---|---|
+| `rush rebuild` | `/home/user/ingest-gate-rebuild.log` | 0 | 0 | 1 (tracked-symlink notice only) | `SUCCESS: 36 operations` |
+| `rush test` | `/home/user/ingest-gate-test.log` | 0 | 0 | 1 (tracked-symlink notice only) | `SUCCESS: 35 operations` |
+
+Test log is not clobbered: its `wc -c` and its NUL-stripped size are equal (7877 bytes each).
