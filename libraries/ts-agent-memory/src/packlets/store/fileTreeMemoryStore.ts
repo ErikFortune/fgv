@@ -1003,15 +1003,12 @@ export class FileTreeMemoryStore implements IMemoryStore {
       ) {
         return succeed({ record: existing, evicted: [] });
       }
-      // The admission cohort is the set of records the policy's cap applies to:
-      // every record in this scope of this kind EXCEPT the target id. On a first
-      // write the post-write count is `cohort.length + 1`; on an update the prior
-      // same-id record is excluded so the count is still `cohort.length + 1`
-      // (a replace, not a grow). The same-id `existing` record is threaded
-      // separately into `_buildRecord` for the merge-patch. Knowledge LWW ignores
-      // this argument, so its behavior is unchanged by the wider cohort.
-      return this._admissionCohort(scope, record.envelope.kind, idStem)
-        .onSuccess((cohort) => policy.admit(record, cohort))
+      // The admission cohort (every record in this scope of this kind EXCEPT the target id, so the
+      // post-write count is `cohort.length + 1` on a first write and an update alike) is handed over
+      // unread: a policy that never asks for it — LWW, or anything delegating to it — costs the
+      // write no sibling reads. The same-id `existing` record goes to `_buildRecord` separately.
+      return policy
+        .admit(record, () => this._admissionCohort(scope, record.envelope.kind, idStem))
         .thenOnSuccess((decision) =>
           this._admitWrite(record, body, scope, idStem, hash, policy, existing, decision)
         );
@@ -1389,54 +1386,56 @@ export class FileTreeMemoryStore implements IMemoryStore {
       // On the versioned path the admission cohort is the entity's ENTIRE version
       // history (no target id to exclude — the new version does not exist yet),
       // which differs from the flat path's "cohort excluding target id" shape.
-      return policy.admit(record, versions).thenOnSuccess((decision) => {
-        if (decision.decision === 'reject') {
-          const reason: string = `memory put: rejected by policy: ${decision.reason}`;
-          return Promise.resolve(
-            succeed<IPutOutcome | WriteRefusal>(new WriteRefusal({ code: 'rejected' }, reason))
-          );
-        }
-        // No culling on the versioned path — history is retained (invalidate-don't-delete).
-        const now: number = this._clock();
-        // World-truth start of the new version. Each prior current version's
-        // world-truth interval CLOSES at this same instant (not at `now`) so a
-        // backdated/future-dated `valid_at` leaves no gap or overlap on the
-        // valid-time axis.
-        const validAt: number = envelope.temporal?.valid_at ?? now;
-        return this._seqs
-          .next()
-          .onSuccess((seq) =>
-            codec
-              .encodeVersion(entityId, seq)
-              .withErrorFormat((msg) => `memory put '${entityId}': ${msg}`)
-              .onSuccess((versionStem) => succeed({ seq, versionStem }))
-          )
-          .thenOnSuccess(({ seq, versionStem }) =>
-            this._buildVersionedRecord(record, body, current, policy, hash, versionStem, validAt, now, seq)
-              .onSuccess((built) => succeed(this._stampRank(built)))
-              .thenOnSuccess((built) => this._vectors.embedOnWrite(built, scope))
-              .thenOnSuccess(async (embedded) =>
-                (await this._vectors.embedFragmentsOnWrite(embedded.record, scope)).onSuccess(
-                  (withFragments) => succeed({ ...embedded, record: withFragments })
+      return policy
+        .admit(record, () => succeed(versions))
+        .thenOnSuccess((decision) => {
+          if (decision.decision === 'reject') {
+            const reason: string = `memory put: rejected by policy: ${decision.reason}`;
+            return Promise.resolve(
+              succeed<IPutOutcome | WriteRefusal>(new WriteRefusal({ code: 'rejected' }, reason))
+            );
+          }
+          // No culling on the versioned path — history is retained (invalidate-don't-delete).
+          const now: number = this._clock();
+          // World-truth start of the new version. Each prior current version's
+          // world-truth interval CLOSES at this same instant (not at `now`) so a
+          // backdated/future-dated `valid_at` leaves no gap or overlap on the
+          // valid-time axis.
+          const validAt: number = envelope.temporal?.valid_at ?? now;
+          return this._seqs
+            .next()
+            .onSuccess((seq) =>
+              codec
+                .encodeVersion(entityId, seq)
+                .withErrorFormat((msg) => `memory put '${entityId}': ${msg}`)
+                .onSuccess((versionStem) => succeed({ seq, versionStem }))
+            )
+            .thenOnSuccess(({ seq, versionStem }) =>
+              this._buildVersionedRecord(record, body, current, policy, hash, versionStem, validAt, now, seq)
+                .onSuccess((built) => succeed(this._stampRank(built)))
+                .thenOnSuccess((built) => this._vectors.embedOnWrite(built, scope))
+                .thenOnSuccess(async (embedded) =>
+                  (await this._vectors.embedFragmentsOnWrite(embedded.record, scope)).onSuccess(
+                    (withFragments) => succeed({ ...embedded, record: withFragments })
+                  )
                 )
-              )
-              .onSuccess((embedded) =>
-                this._persist(embedded.record, scope, versionStem).onSuccess((persisted) =>
-                  succeed({ persisted, stale: embedded.stale, embed: embedded.embed })
+                .onSuccess((embedded) =>
+                  this._persist(embedded.record, scope, versionStem).onSuccess((persisted) =>
+                    succeed({ persisted, stale: embedded.stale, embed: embedded.embed })
+                  )
                 )
-              )
-              .onSuccess(({ persisted, stale, embed }) =>
-                this._invalidateCurrents(scope, priorCurrents, validAt, now).onSuccess(() =>
-                  succeed({ persisted, stale, embed })
+                .onSuccess(({ persisted, stale, embed }) =>
+                  this._invalidateCurrents(scope, priorCurrents, validAt, now).onSuccess(() =>
+                    succeed({ persisted, stale, embed })
+                  )
                 )
-              )
-              // Post-commit and best-effort, exactly as on the flat path.
-              .thenOnSuccess(async ({ persisted, stale, embed }) => {
-                await this._vectors.pruneStaleVector(stale);
-                return succeed<IPutOutcome | WriteRefusal>({ record: persisted, evicted: [], embed });
-              })
-          );
-      });
+                // Post-commit and best-effort, exactly as on the flat path.
+                .thenOnSuccess(async ({ persisted, stale, embed }) => {
+                  await this._vectors.pruneStaleVector(stale);
+                  return succeed<IPutOutcome | WriteRefusal>({ record: persisted, evicted: [], embed });
+                })
+            );
+        });
     });
   }
 

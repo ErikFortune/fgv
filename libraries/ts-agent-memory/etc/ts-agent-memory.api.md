@@ -15,6 +15,9 @@ import { Result } from '@fgv/ts-utils';
 import { StringOneOf } from '@fgv/ts-utils';
 
 // @public
+export type AdmissionCohort = () => Result<ReadonlyArray<IMemoryRecord<unknown>>>;
+
+// @public
 export type AdmissionDecision = {
     readonly decision: 'accept';
 } | {
@@ -967,7 +970,7 @@ export interface IWholeVaultScan {
 
 // @public
 export interface IWritePolicy {
-    admit(incoming: IMemoryRecord<unknown>, existing: ReadonlyArray<IMemoryRecord<unknown>>): Result<AdmissionDecision>;
+    admit(incoming: IMemoryRecord<unknown>, existing: AdmissionCohort): Result<AdmissionDecision>;
     applyUpdate(existing: IMemoryRecord<unknown>, patch: Record<string, unknown>): Result<IMemoryRecord<unknown>>;
     readonly dedupScope?: DedupScope;
     readonly mutableFields: ReadonlyArray<string>;
@@ -992,7 +995,7 @@ export class KnowledgeIdentityCodec implements IIdentityCodec {
 
 // @public
 export class KnowledgeLwwPolicy implements IWritePolicy {
-    admit(__incoming: IMemoryRecord<unknown>, __existing: ReadonlyArray<IMemoryRecord<unknown>>): Result<AdmissionDecision>;
+    admit(__incoming: IMemoryRecord<unknown>, __existing: AdmissionCohort): Result<AdmissionDecision>;
     applyUpdate(existing: IMemoryRecord<unknown>, patch: Record<string, unknown>): Result<IMemoryRecord<unknown>>;
     static create(): Result<KnowledgeLwwPolicy>;
     readonly dedupScope: DedupScope;
@@ -1037,7 +1040,7 @@ export function materializePage<T extends IIndexedMemoryEntry>(selected: Readonl
 
 // @public
 export class MemoryCapCullPolicy implements IWritePolicy {
-    admit(__incoming: IMemoryRecord<unknown>, existing: ReadonlyArray<IMemoryRecord<unknown>>): Result<AdmissionDecision>;
+    admit(__incoming: IMemoryRecord<unknown>, existing: AdmissionCohort): Result<AdmissionDecision>;
     applyUpdate(existing: IMemoryRecord<unknown>, patch: Record<string, unknown>): Result<IMemoryRecord<unknown>>;
     static create(params: IMemoryCapCullPolicyParams): Result<MemoryCapCullPolicy>;
     readonly dedupScope: DedupScope;
@@ -1272,7 +1275,7 @@ export function temporalUnwiredMessage(kind?: Kind): string;
 
 // @public
 export class TemporalVersionedPolicy implements IWritePolicy {
-    admit(__incoming: IMemoryRecord<unknown>, __existing: ReadonlyArray<IMemoryRecord<unknown>>): Result<AdmissionDecision>;
+    admit(__incoming: IMemoryRecord<unknown>, __existing: AdmissionCohort): Result<AdmissionDecision>;
     applyUpdate(existing: IMemoryRecord<unknown>, patch: Record<string, unknown>): Result<IMemoryRecord<unknown>>;
     static create(): Result<TemporalVersionedPolicy>;
     readonly dedupScope: DedupScope;
