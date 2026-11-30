@@ -1,0 +1,43 @@
+id: agent-memory-ingest-snapshot
+status: shipped
+packages: ['@fgv/ts-agent-memory', '@fgv/ts-json-base']
+prs: [803]
+openPrs: []
+opened: 2026-11-30
+closed: 2026-11-30
+summary:
+  intended: >
+    PersonAIlity's fgv-ask (personaility#729): make the per-item cost of
+    MemoryIngestOrchestrator.ingestItem and the cost of reading one record independent of vault
+    size, with identical stored trees, verdicts, edges and failures. No whole-vault snapshot per
+    item, O(1) directory operations per record read, and no admission cohort read for a policy that
+    ignores it. Measure before and after with an on-demand harness and a stated prediction.
+  shipped: >
+    IMemoryStore.openEntrySnapshot, an O(1) copy-on-write index view with an in-memory exact-body
+    key index, drives ingest; assertNoCyclesFrom walks reachability from the proposed edges.
+    ts-json-base gains listing-equivalent getChild/getChildItem, used at every store read site.
+    IWritePolicy.admit takes the cohort as a thunk. IMemoryIndex.entriesInScope scopes a write's
+    selections. At N=5000: 0.70 ms/claim in memory, 2.16 ms on disk, 0 listings, 0 reads, flat
+    across N. A fixture pinned from main matches on both trees.
+  diverged: >
+    Review added a per-scope write path (entriesInScope) the brief did not ask for, a
+    neighbour-moved conflict cause with its own result shape, and a main-pinned equivalence
+    fixture. Three eager failures on main now surface only when the record is touched; accepted
+    as improvements and disclosed.
+  sourceLine: '**Shipped:** agent-memory ingest and record reads no longer scale with vault size — an O(1) entry snapshot drives ingest, a record read looks up one name per path segment, and a write policy reads its admission cohort only on demand.'
+  headline: 'Agent-memory ingest cost is flat in vault size: 0.7 ms per claim at 5 000 claims, down from 19 s.'
+keywords:
+  - ingest scaling
+  - entry snapshot
+  - openEntrySnapshot
+  - exact-body key
+  - assertNoCyclesFrom
+  - getChild
+  - getChildItem
+  - admission cohort thunk
+  - entriesInScope
+  - neighbour-moved conflict
+  - personaility#729
+relatedStreams:
+  - { id: agent-memory-cas-write, relationship: 'merge-into conflict fencing reused by the neighbour check' }
+sourceHash: sha256:67215f2a45d2f113 # over brief.md + result.md
