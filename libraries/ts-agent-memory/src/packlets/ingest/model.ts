@@ -4,7 +4,7 @@
  */
 
 import { IEdge, IEdgeTarget, IMemoryEnvelope, IMemoryRecord, Kind, MemoryId, Tag } from '../types';
-import { IMemoryWriteConflict } from '../store';
+import { IMemoryWriteConflict, MemoryWriteExpectation } from '../store';
 
 /**
  * A single unit of raw source material handed to the ingest pipeline. The host
@@ -131,9 +131,11 @@ export type ResolutionVerdict =
  *   `duplicate-of`, incl. every layer-1 exact `{ kind, body }` match; or a `merge-into` whose
  *   merged content the store found already stored under another id — its `id` is that record's).
  * - `merged` — merged into an existing target entity (verdict `merge-into`).
- * - `conflict` — not written: a `merge-into` whose target changed after the pre-ingest snapshot
- *   the merge was planned from. The store refused the write; nothing is retried. See
- *   {@link IIngestedRecordResult.conflict}.
+ * - `conflict` — not written, because a record the outcome depended on changed after the
+ *   pre-ingest snapshot. Two causes, told apart by {@link IngestConflict | `conflict.cause`}:
+ *   `'merge-target-moved'` — a `merge-into` whose target changed, so the store refused the
+ *   conditional write; `'neighbour-moved'` — a layer-2 similarity neighbour was rewritten or deleted
+ *   before the resolver could be shown it, so no verdict was reached. Nothing is retried.
  * @public
  */
 export type IngestDisposition = 'written' | 'deduped' | 'merged' | 'conflict';
@@ -154,30 +156,71 @@ export interface ICandidateEdge {
 }
 
 /**
- * Per-candidate outcome of an ingest run.
+ * A `merge-into` refused because its target changed after the pre-ingest snapshot: the store's
+ * conditional-write conflict, tagged with its cause.
  * @public
  */
-export interface IIngestedRecordResult {
+export interface IIngestMergeConflict extends IMemoryWriteConflict {
+  /** Always `'merge-target-moved'`. */
+  readonly cause: 'merge-target-moved';
+}
+
+/**
+ * A candidate whose layer-2 similarity neighbour was rewritten or deleted after the pre-ingest
+ * snapshot — by a host hook earlier in the same item, or by another caller — so the resolver was not
+ * shown it and no verdict was reached.
+ *
+ * @remarks
+ * The check is all-or-nothing over the above-threshold neighbours the snapshot holds: if any one has
+ * moved, the candidate conflicts. Nothing is retried, so a neighbour that is rewritten often can make
+ * candidates similar to it conflict repeatedly.
+ *
+ * The candidate is not offered to the relation extractor, and is not redirected anywhere the way a
+ * `duplicate-of` candidate is, so a stage-5 edge naming its address fails the whole item.
+ * @public
+ */
+export interface IIngestNeighbourConflict {
+  /** Always `'conflict'`. */
+  readonly code: 'conflict';
+  /** Always `'neighbour-moved'`. */
+  readonly cause: 'neighbour-moved';
+  /**
+   * The neighbour that moved, scope-qualified. It need not share the candidate's kind or scope:
+   * the vector query is not filtered by either.
+   */
+  readonly neighbour: IEdgeTarget;
+  /** The neighbour's `seq` in the snapshot. */
+  readonly expected: number;
+  /** The neighbour's `seq` when it was read, or `'absent'` when it had gone. */
+  readonly current: MemoryWriteExpectation;
+}
+
+/**
+ * Why a candidate's outcome is a `conflict`, discriminated by `cause`.
+ * @public
+ */
+export type IngestConflict = IIngestMergeConflict | IIngestNeighbourConflict;
+
+/**
+ * Fields every per-candidate outcome carries.
+ * @public
+ */
+export interface IIngestedRecordResultBase {
   /** The candidate the outcome is for. */
   readonly candidate: ICandidateRecord;
-  /** The resolution verdict fgv reached (or the resolver returned). */
-  readonly resolution: ResolutionVerdict;
   /** What the write ultimately did. */
   readonly disposition: IngestDisposition;
   /**
-   * The stored record's id: the newly-written id (`written` / `merged`), or the
-   * existing target's id (`deduped`, and the merge target's for `conflict`).
+   * The stored record's id: the newly-written id (`written` / `merged`), or the existing target's
+   * id (`deduped`, and the merge target's for a `'merge-target-moved'` conflict). For a
+   * `'neighbour-moved'` conflict it is the candidate's **own** id, the one it would have been
+   * written under — never the neighbour's, which is in `conflict.neighbour`.
    */
   readonly id: MemoryId;
   /** The persisted record, when a write happened (`written` / `merged`). */
   readonly record?: IMemoryRecord<unknown>;
   /** The stage-5 edges attached to this candidate before the write. */
   readonly edges: ReadonlyArray<ICandidateEdge>;
-  /**
-   * Set exactly when `disposition` is `conflict`: the `seq` the merge expected at its target and
-   * the `seq` the store found there (`'absent'` when the target had gone).
-   */
-  readonly conflict?: IMemoryWriteConflict;
   /**
    * Informational diagnostic, set to `'temporal-versioned'` when the
    * contradicts→temporal interlock is recognized: a `contradicts` edge was
@@ -193,6 +236,41 @@ export interface IIngestedRecordResult {
    */
   readonly interlock?: 'temporal-versioned';
 }
+
+/**
+ * The outcome of a candidate a verdict was reached for: written, deduped, merged, or a
+ * `merge-into` the store refused because its target moved.
+ * @public
+ */
+export interface IResolvedIngestedRecordResult extends IIngestedRecordResultBase {
+  /** The resolution verdict fgv reached (or the resolver returned). */
+  readonly resolution: ResolutionVerdict;
+  /**
+   * Set exactly when `disposition` is `conflict`: the `seq` the merge expected at its target and
+   * the `seq` the store found there (`'absent'` when the target had gone).
+   */
+  readonly conflict?: IIngestMergeConflict;
+}
+
+/**
+ * The outcome of a candidate no verdict was reached for, because a layer-2 neighbour moved: not
+ * written, and carrying no `resolution`.
+ * @public
+ */
+export interface INeighbourConflictIngestedRecordResult extends IIngestedRecordResultBase {
+  readonly disposition: 'conflict';
+  /** Always absent: no verdict was reached. */
+  readonly resolution?: undefined;
+  /** Which neighbour moved, and its `seq` then and now. */
+  readonly conflict: IIngestNeighbourConflict;
+}
+
+/**
+ * Per-candidate outcome of an ingest run. `resolution` is present exactly when a verdict was
+ * reached; a `conflict`'s `cause` says which kind it is.
+ * @public
+ */
+export type IIngestedRecordResult = IResolvedIngestedRecordResult | INeighbourConflictIngestedRecordResult;
 
 /**
  * The result of ingesting a single {@link IIngestItem}: the item plus the

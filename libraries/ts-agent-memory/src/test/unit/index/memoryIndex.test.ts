@@ -315,3 +315,54 @@ describe('MemoryIndex', () => {
     });
   });
 });
+
+describe('MemoryIndex.entriesInScope', () => {
+  const scopes: ReadonlyArray<MemoryScopeKey> = ['a', 'b', 'absent'].map((s) => s as MemoryScopeKey);
+
+  /** The conformance rule: `entries()` restricted to the scope, in `entries()` order. */
+  function expectConforms(index: MemoryIndex): void {
+    for (const scope of scopes) {
+      expect(ids(index.entriesInScope(scope))).toEqual(ids(index.entries().filter((e) => e.scope === scope)));
+    }
+  }
+
+  test('equals entries() filtered by scope, in order, after puts, deletes, re-puts and a rebuild', () => {
+    const index = MemoryIndex.create().orThrow();
+    index
+      .rebuild([
+        makeEntry({ id: 'x', scope: 'a' }),
+        makeEntry({ id: 'y', scope: 'b' }),
+        makeEntry({ id: 'z', scope: 'a' })
+      ])
+      .orThrow();
+    expectConforms(index);
+    expect(ids(index.entriesInScope('a' as MemoryScopeKey))).toEqual(['x', 'z']);
+
+    index.patch('put', makeRecord({ id: 'w', scope: 'a' })).orThrow();
+    index.patch('put', makeRecord({ id: 'v', scope: 'b' })).orThrow();
+    expectConforms(index);
+
+    index.patch('delete', makeRecord({ id: 'x', scope: 'a' })).orThrow();
+    expectConforms(index);
+
+    // A re-put moves the record to the end of `entries()` and of its scope alike.
+    index.patch('put', makeRecord({ id: 'z', scope: 'a', updated: 5 })).orThrow();
+    expectConforms(index);
+    expect(ids(index.entriesInScope('a' as MemoryScopeKey))).toEqual(['w', 'z']);
+
+    // The same id in another scope is another record.
+    index.patch('put', makeRecord({ id: 'z', scope: 'b' })).orThrow();
+    expectConforms(index);
+
+    index.patch('delete', makeRecord({ id: 'y', scope: 'b' })).orThrow();
+    index.patch('delete', makeRecord({ id: 'v', scope: 'b' })).orThrow();
+    index.patch('delete', makeRecord({ id: 'z', scope: 'b' })).orThrow();
+    expectConforms(index);
+    expect(index.entriesInScope('b' as MemoryScopeKey)).toEqual([]);
+
+    index.rebuild([makeEntry({ id: 'q', scope: 'b' })]).orThrow();
+    expectConforms(index);
+    expect(ids(index.entriesInScope('b' as MemoryScopeKey))).toEqual(['q']);
+    expect(index.entriesInScope('a' as MemoryScopeKey)).toEqual([]);
+  });
+});

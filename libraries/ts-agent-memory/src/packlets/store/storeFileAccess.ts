@@ -7,8 +7,11 @@ import { FileTree } from '@fgv/ts-json-base';
 import { Result, captureResult, fail, succeed } from '@fgv/ts-utils';
 import { Convert, MemoryScopeKey } from '../types';
 
-/** The record filename extension; the store's files are markdown + YAML frontmatter. */
-const MEMORY_FILE_EXTENSION: string = '.md';
+/**
+ * The record filename extension; the store's files are markdown + YAML frontmatter.
+ * @internal
+ */
+export const MEMORY_FILE_EXTENSION: string = '.md';
 
 /**
  * Maps a {@link MemoryScopeKey} to the relative directory path it is stored under.

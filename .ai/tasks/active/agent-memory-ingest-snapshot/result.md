@@ -99,9 +99,10 @@ the O(1) snapshot and per-scope selections; a leaner encoding (e.g. sharing the 
   message. Verdict targets, `_expectedAt`, and edge-target existence are snapshot lookups. Layer-2
   reads exactly the records of the hits the vector index returned (`resolveRecord`), and compares each
   with its snapshot `seq`: a hit rewritten or deleted since the snapshot — **by a host hook earlier in
-  the same item or by a concurrent caller** — makes the candidate a `'conflict'` (no resolver call,
-  no write; `conflict` = snapshot `seq` vs current or `'absent'`; `resolution` reported as `'new'`
-  because no verdict was reached). Such a candidate is not offered to the relation extractor.
+  the same item or by a concurrent caller** — makes the candidate a `'conflict'` with
+  `cause: 'neighbour-moved'`: no resolver call, no write, **no `resolution`**, the neighbour named
+  scope-qualified, and the candidate's own id in `id` (round 2; see below). Such a candidate is not
+  offered to the relation extractor.
 - **Codec agreement.** Each candidate's address must match the scope `store.resolveIdentity` gives
   for the same `(kind, entityId)`; a disagreement fails the item loudly instead of silently dropping
   records out of the cohort and the cycle graph (both are keyed by the store's scope). Checked per
@@ -252,17 +253,84 @@ the cohort as a thunk.
 - P2-1 layer-2 conflict, P2-2 `main`-pinned fixtures, P2-3 per-scope selections, P2-4 disclosure:
   done as above.
 - P3-1 codec agreement: done, per candidate (see Ask 1).
-- **P3-2 not applied — needs a decision.** `Crc32Normalizer.computeHash({ kind, body })` cannot fail
-  for a string body (probed: lone surrogate, NUL, a symbol `kind` — all succeed), so a distinct
-  "hasher failed" path would be an unreachable branch, coverable only with
-  `/* c8 ignore next N - defensive: Crc32Normalizer cannot fail on { string, string } */`. Either
-  approve that directive, or keep the current behaviour (the impossible failure folds into
-  "unkeyable", `bodyType 'string'`).
+- **P3-2 not applied (orchestrator decision in round 2: keep option (b)).**
+  `Crc32Normalizer.computeHash({ kind, body })` cannot fail for a string body (probed: lone
+  surrogate, NUL, a symbol `kind` — all succeed), so the impossible failure folds into "unkeyable",
+  `bodyType 'string'`. No `c8 ignore`, no distinct message.
 - P3-3 resident memory measured (above); closures dropped. P3-4 `release()` TSDoc; P3-5/6 cycle
   guard appends and loops; P3-7 case/normalization TSDoc on `getChild` / `getChildItem`; P3-8
   per-backend wording; P3-9 layer-2 as filter → `mapResults`; P3-10 `IPlannedItem`; P3-11
   `DelegatingStore`; P3-12 `state.md` drift fixed (the never-built layer-1 replay plan); P3-13
   re-parse stated in the cost docs and change file.
+
+## Review round 2 — the conflict contract
+
+The round-1 layer-2 conflict reported an invented `'new'` verdict and the neighbour's bare id in
+`id`, which three public docs no longer described and a host retrying by `id` would have merged into
+an unrelated record. The outcome type is now a union, and the conflict detail is discriminated:
+
+```ts
+export interface IIngestMergeConflict extends IMemoryWriteConflict {
+  readonly cause: 'merge-target-moved';
+}
+
+export interface IIngestNeighbourConflict {
+  readonly code: 'conflict';
+  readonly cause: 'neighbour-moved';
+  readonly neighbour: IEdgeTarget; // scope-qualified; may be another kind and scope
+  readonly expected: number; // the neighbour's seq in the snapshot
+  readonly current: MemoryWriteExpectation; // its seq when read, or 'absent'
+}
+
+export type IngestConflict = IIngestMergeConflict | IIngestNeighbourConflict;
+
+export interface IIngestedRecordResultBase {
+  readonly candidate: ICandidateRecord;
+  readonly disposition: IngestDisposition;
+  readonly id: MemoryId; // neighbour-moved: the candidate's OWN (unwritten) id, never the neighbour's
+  readonly record?: IMemoryRecord<unknown>;
+  readonly edges: ReadonlyArray<ICandidateEdge>;
+  readonly interlock?: 'temporal-versioned';
+}
+
+export interface IResolvedIngestedRecordResult extends IIngestedRecordResultBase {
+  readonly resolution: ResolutionVerdict;
+  readonly conflict?: IIngestMergeConflict; // id = the merge target, as before
+}
+
+export interface INeighbourConflictIngestedRecordResult extends IIngestedRecordResultBase {
+  readonly disposition: 'conflict';
+  readonly resolution?: undefined; // no verdict was reached
+  readonly conflict: IIngestNeighbourConflict;
+}
+
+export type IIngestedRecordResult = IResolvedIngestedRecordResult | INeighbourConflictIngestedRecordResult;
+```
+
+- The merge-conflict shape changes only by the added `cause`. Its `resolution` and `id` are
+  unchanged.
+- Readers of `.resolution` now narrow (`resolution?.verdict`). In `ts-agent-memory`'s own ingest
+  tests that is a mechanical `?.` at each read site; no assertion's expected value changed. The
+  merge-conflict test's `toEqual` gains `cause: 'merge-target-moved'` and now also pins its
+  `resolution` and `id`; the two neighbour tests pin `cause`, `neighbour`, the candidate's own
+  `id`, and the absent `resolution`.
+- `IngestDisposition`, `id` and `conflict` docs describe both causes. So do the design note,
+  `CAPABILITIES.md` and the change file (`BREAKING:`).
+- **P3-a.** The resolver's return is captured as `ResolutionVerdict` and then wrapped. The internal
+  stage-4 outcome and plan are tagged by `kind`, not `verdict`, so nothing a resolver returns can
+  route to the conflict path.
+- **P3-b — documented, not dropped.** A conflicted candidate is withheld from `relate` and not
+  redirected, so an extractor edge naming its address fails the item. That is the same treatment
+  as an edge sourced from a collapsed duplicate. Dropping the edge would persist a graph the host
+  never related, with nothing in the result to say so. Documented beside `_collapseRedirects`, in
+  `IIngestNeighbourConflict`'s remarks, and in the design note.
+- **P3-c.** The all-or-nothing, not-retried sentence is in `IIngestNeighbourConflict`'s remarks,
+  the design note and `CAPABILITIES.md`.
+- **P3-d/e/f.** `entriesInScope` moved off `_recencyOrdered`'s JSDoc. A `MemoryIndex` test pins
+  `entriesInScope(scope)` equal to `entries()` filtered, in order, after put, delete, re-put
+  (including the same id in another scope) and rebuild. `MEMORY_FILE_EXTENSION` is declared once,
+  in `storeFileAccess.ts`.
+- The optional fixture converter was not added (test-only data, read in one place).
 
 ## Deferred, with reasons
 
@@ -275,6 +343,8 @@ the cohort as a thunk.
   and then the priors of keys changed since it opened, so ties among identical bodies can order
   differently from a whole-vault read only when something wrote during the item.
 - **Open cost.** Each body is hashed once at open; ~480 B per record resident for the snapshot index.
+- **Resident memory.** The store's open delta grows ~635 B per record over `main` (~480 B snapshot
+  index, 28 B per-scope map, ~125 B unattributed); a leaner encoding is a possible follow-up.
 
 ## Gate (round 1, on `b31d67f1d`)
 

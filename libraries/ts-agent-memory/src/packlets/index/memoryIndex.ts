@@ -316,11 +316,6 @@ export class MemoryIndex implements IMemoryIndex {
     return sources === undefined ? [] : Array.from(sources.values());
   }
 
-  /**
-   * Resolve a set of composite keys to their records, ordered
-   * most-recently-updated first (with a `seq` tiebreak so equal-`updated`
-   * records sort deterministically).
-   */
   /** {@inheritDoc IMemoryIndex.entriesInScope} */
   public entriesInScope(scope: MemoryScopeKey): ReadonlyArray<IIndexedMemoryEntry> {
     // A set keeps insertion order, and `_add` / `_remove` move a key in it exactly when they move
@@ -328,6 +323,11 @@ export class MemoryIndex implements IMemoryIndex {
     return MemoryIndex._resolve(this._byKey, this._byScope.get(scope) ?? EMPTY_KEY_SET);
   }
 
+  /**
+   * Resolve a set of composite keys to their records, ordered
+   * most-recently-updated first (with a `seq` tiebreak so equal-`updated`
+   * records sort deterministically).
+   */
   private _recencyOrdered(keys: Iterable<string>): ReadonlyArray<IIndexedMemoryEntry> {
     return MemoryIndex._resolve(this._byKey, keys).sort((a, b) => {
       const byUpdated: number = b.envelope.updated - a.envelope.updated;

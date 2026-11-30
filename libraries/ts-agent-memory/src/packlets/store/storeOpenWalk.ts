@@ -9,10 +9,7 @@ import { IMemoryRecord, MemoryScopeKey } from '../types';
 import { IBodyConverterRegistry, parseMemoryFile } from '../converters';
 import { IKeyedMemoryEntry, keyedMemoryEntry } from './entrySnapshot';
 import { ISkippedRecord, MemoryRecordErrorMode } from './openReport';
-import { IScopeCoding, decodeScopeDir } from './storeFileAccess';
-
-/** The record filename extension; the store's files are markdown + YAML frontmatter. */
-const MEMORY_FILE_EXTENSION: string = '.md';
+import { IScopeCoding, MEMORY_FILE_EXTENSION, decodeScopeDir } from './storeFileAccess';
 
 /**
  * What the open-time walk needs from its store.

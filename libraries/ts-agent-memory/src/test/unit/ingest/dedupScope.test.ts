@@ -304,7 +304,7 @@ describe('dedupScope on the ingest path', () => {
         // Pre-fix this was `deduped` against turn-1 — layer-1 ignored the
         // declaration and always behaved as 'content'.
         expect(turn2?.disposition).toBe('written');
-        expect(turn2?.resolution.verdict).toBe('new');
+        expect(turn2?.resolution?.verdict).toBe('new');
         expect(turn2?.id).toBe('turn-2');
       });
       expect(await store.list({ kind: memKind })).toSucceedAndSatisfy((records) => {

@@ -452,15 +452,16 @@ export interface IIndexedMemoryRecord {
 }
 
 // @public
-export interface IIngestedRecordResult {
+export type IIngestedRecordResult = IResolvedIngestedRecordResult | INeighbourConflictIngestedRecordResult;
+
+// @public
+export interface IIngestedRecordResultBase {
     readonly candidate: ICandidateRecord;
-    readonly conflict?: IMemoryWriteConflict;
     readonly disposition: IngestDisposition;
     readonly edges: ReadonlyArray<ICandidateEdge>;
     readonly id: MemoryId;
     readonly interlock?: 'temporal-versioned';
     readonly record?: IMemoryRecord<unknown>;
-    readonly resolution: ResolutionVerdict;
 }
 
 // @public
@@ -475,6 +476,20 @@ export interface IIngestItem {
 export interface IIngestItemResult {
     readonly item: IIngestItem;
     readonly records: ReadonlyArray<IIngestedRecordResult>;
+}
+
+// @public
+export interface IIngestMergeConflict extends IMemoryWriteConflict {
+    readonly cause: 'merge-target-moved';
+}
+
+// @public
+export interface IIngestNeighbourConflict {
+    readonly cause: 'neighbour-moved';
+    readonly code: 'conflict';
+    readonly current: MemoryWriteExpectation;
+    readonly expected: number;
+    readonly neighbour: IEdgeTarget;
 }
 
 // @public
@@ -772,6 +787,17 @@ export interface IMergeStrategy {
 export function indexedRecordMatchesQuery(entry: IIndexedMemoryEntry, query: IMemoryQuery): boolean;
 
 // @public
+export interface INeighbourConflictIngestedRecordResult extends IIngestedRecordResultBase {
+    readonly conflict: IIngestNeighbourConflict;
+    // (undocumented)
+    readonly disposition: 'conflict';
+    readonly resolution?: undefined;
+}
+
+// @public
+export type IngestConflict = IIngestMergeConflict | IIngestNeighbourConflict;
+
+// @public
 export type IngestDisposition = 'written' | 'deduped' | 'merged' | 'conflict';
 
 // @public
@@ -836,6 +862,12 @@ export interface IRelationContext {
 // @public
 export interface IRelationExtractor {
     relate(context: IRelationContext): Promise<Result<ReadonlyArray<ICandidateEdge>>>;
+}
+
+// @public
+export interface IResolvedIngestedRecordResult extends IIngestedRecordResultBase {
+    readonly conflict?: IIngestMergeConflict;
+    readonly resolution: ResolutionVerdict;
 }
 
 // @public

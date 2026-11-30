@@ -308,7 +308,7 @@ function outcomeOf(result: Result<IIngestItemResult>): unknown {
     ? { failed: result.message }
     : result.value.records.map((r: IIngestedRecordResult) => ({
         disposition: r.disposition,
-        verdict: r.resolution.verdict,
+        verdict: r.resolution?.verdict,
         id: r.id,
         edges: r.edges.map(
           (e) => `${e.source.scope}/${e.source.id}->${e.edge.target.scope}/${e.edge.target.id}`
@@ -597,11 +597,19 @@ describe('ingest layer-2 over the snapshot', () => {
     );
     expect(result).toSucceedAndSatisfy((r: IIngestItemResult) => {
       expect(r.records[0]).toMatchObject({ disposition: 'written', id: 'cand-a' });
-      expect(r.records[1]).toMatchObject({
-        disposition: 'conflict',
-        id: 'near',
-        conflict: { code: 'conflict', expected: nearSeq, current: movedTo }
+      // The candidate's own id, never the neighbour's; the neighbour is named scope-qualified.
+      expect(r.records[1].id).toBe('cand-b');
+      expect(r.records[1].disposition).toBe('conflict');
+      expect(r.records[1].conflict).toEqual({
+        code: 'conflict',
+        cause: 'neighbour-moved',
+        neighbour: near,
+        expected: nearSeq,
+        current: movedTo
       });
+      // No verdict was reached, so none is reported.
+      expect(r.records[1].resolution).toBeUndefined();
+      expect('resolution' in r.records[1]).toBe(false);
       expect(r.records[1].record).toBeUndefined();
     });
     expect(calls).toBe(1);
@@ -623,7 +631,15 @@ describe('ingest layer-2 over the snapshot', () => {
     );
     expect(result).toSucceedAndSatisfy((r: IIngestItemResult) => {
       expect(r.records.map((x) => x.disposition)).toEqual(['written', 'conflict']);
-      expect(r.records[1].conflict).toEqual({ code: 'conflict', expected: nearSeq, current: 'absent' });
+      expect(r.records[1]).toMatchObject({ id: 'cand-b', disposition: 'conflict' });
+      expect(r.records[1].resolution).toBeUndefined();
+      expect(r.records[1].conflict).toEqual({
+        code: 'conflict',
+        cause: 'neighbour-moved',
+        neighbour: near,
+        expected: nearSeq,
+        current: 'absent'
+      });
     });
     expect(calls).toBe(1);
   });
@@ -698,6 +714,6 @@ describe('ingest codec agreement with the store', () => {
         id: 'i',
         content: { candidates: [candidate(factKind, 'f1', 'same body')] }
       })
-    ).toSucceedAndSatisfy((r: IIngestItemResult) => expect(r.records[0].resolution.verdict).toBe('new'));
+    ).toSucceedAndSatisfy((r: IIngestItemResult) => expect(r.records[0].resolution?.verdict).toBe('new'));
   });
 });

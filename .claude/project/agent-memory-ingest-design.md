@@ -45,9 +45,16 @@ await. Writes still happen while it is open — **a host hook (a resolver, an em
 concurrent caller** can write the store between two checks — but none of them changes a snapshot
 answer, and the orchestrator's own writes all come in stage 6, after the snapshot is released. That
 is why a `merge-into` still writes under the pre-ingest `seq`, and why layer 2, the one stage that
-reads a body, compares each neighbour's current `seq` with the snapshot's: a neighbour rewritten or
-deleted since makes that candidate a `conflict` rather than a resolver judgement of a body the write
-would not be conditioned on. Per-item cost is therefore independent of how many records the vault
+reads a body, compares each
+neighbour's current `seq` with the snapshot's: a neighbour rewritten or deleted since makes that
+candidate a `conflict` with `cause: 'neighbour-moved'` rather than a resolver judgement of a body the
+write would not be conditioned on. Such an outcome carries **no `resolution`** (no verdict was
+reached), names the neighbour scope-qualified in `conflict.neighbour`, and keeps the candidate's own
+id in `id`; a store-refused `merge-into` is `cause: 'merge-target-moved'`, keeps its verdict, and
+its `id` is the merge target. The neighbour check is all-or-nothing over the above-threshold
+neighbours the snapshot holds, and conflicts are not retried, so a neighbour that is rewritten often
+can make candidates similar to it conflict repeatedly. A conflicted candidate is withheld from
+`relate` and not redirected, so an extractor edge naming its address fails the item (§3). Per-item cost is therefore independent of how many records the vault
 holds; stage 6's puts cost the size of their scope.
 
 ---
