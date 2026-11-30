@@ -40,7 +40,8 @@ export function buildCycleKey(edge: ICycleGuardEdge): Result<string> {
 /**
  * The existing graph the cycle guard walks, as a successor function: the targets `node`'s own
  * stored links point at (none when no record lives at `node`). Only nodes reachable from a proposed
- * edge are ever asked about, so the guard's cost follows the reachable subgraph, not the vault.
+ * edge are ever asked about, so the guard's cost follows the reachable subgraph rather than
+ * unconditionally covering the vault (in the worst case that subgraph is the whole vault).
  * @public
  */
 export type CycleGuardSuccessors = (node: IEdgeTarget) => ReadonlyArray<IEdgeTarget>;

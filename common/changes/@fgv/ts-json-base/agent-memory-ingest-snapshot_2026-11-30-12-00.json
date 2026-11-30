@@ -2,7 +2,7 @@
   "changes": [
     {
       "packageName": "@fgv/ts-json-base",
-      "comment": "FileTree directory items gain an optional getChild(name), and accessors an optional getChildItem(dirPath, name): exactly the item the listing would hold under that name, answered without listing (lstat on the filesystem, so a symbolic link stays hidden, and a name listed under another case or Unicode spelling is not returned, with no listing on macOS, Windows or an ordinary Linux directory and a listing only in a Linux casefold directory; a map lookup in memory).",
+      "comment": "FileTree directory items gain an optional getChild(name), and accessors an optional getChildItem(dirPath, name): exactly the item the listing would hold under that name, answered without listing (lstat on the filesystem, so a symbolic link stays hidden, and a name listed under another case or Unicode spelling is not returned, with no listing on macOS, Windows or, for an ASCII name, an ordinary Linux directory, and a listing in a Linux casefold directory or for a non-ASCII name on Linux; a map lookup in memory).",
       "type": "minor"
     }
   ],

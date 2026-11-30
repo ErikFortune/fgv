@@ -137,9 +137,10 @@ the O(1) snapshot and per-scope selections; a leaner encoding (e.g. sharing the 
   `localStorage`, File System Access and HTTP accessors. On a case-insensitive or
   Unicode-normalizing directory `lstat` alone would match an entry the listing spells differently;
   since round 5 the lookup confirms the spelling without a listing on macOS and Windows (from the
-  entry's native real path; an unreadable real path falls back to a listing) and in an ordinary Linux
-  directory (a probe of the name's other spellings finds no alias). A Linux directory marked
-  case-folding (ext4 `casefold`) is listed, as `main` listed every directory.
+  entry's native real path; an unreadable real path falls back to a listing) and, for an ASCII name,
+  in an ordinary Linux directory (one probe under its ASCII case swap finds no alias; since round 6).
+  A Linux directory marked case-folding (ext4 `casefold`) is listed, as is a non-ASCII name on
+  Linux — as `main` listed every directory.
 - No cache, so no staleness: every lookup asks the backend.
 
 ### Ask 3 — don't read a cohort the policy ignores
@@ -496,3 +497,33 @@ Repo-wide, foreground, from the repo root.
 | `rush test` | `/home/user/ingest-gate-test.log` | 0 | 0 | 1 (tracked-symlink notice only) | `SUCCESS: 35 operations` |
 
 Test log is not clobbered: its `wc -c` and its NUL-stripped size are equal (7892 bytes each).
+
+## Review round 6 — a complete Linux probe, and the cycle guard's last overclaims
+
+- **Probe by rule, not by variants (CodeRabbit 4738640421).** Case swap plus NFC/NFD is not closed
+  under Unicode case folding: an ext4 casefold directory holding only `ıNOTE.md` (dotless i, U+0131)
+  answers `ınote.md`, whose swap `INOTE.MD` does not fold to it, so round 5 skipped the listing and
+  returned an item the listing does not hold. The non-darwin/win32 path is now:
+  - **any non-ASCII character** → the listing decides (record ids and file names are ASCII in
+    practice, so this is rare);
+  - **ASCII with a letter** → one `lstat` under the ASCII case swap; same `dev`/`ino` means the
+    directory folds and the listing decides, otherwise the lookup stands;
+  - **ASCII without a letter** → accepted, no probe.
+  The NFC/NFD variants and `_spellingVariants` are gone. The rule is complete for an ASCII name:
+  under Unicode case folding and canonical normalization, any stored name that folds equal to an
+  ASCII name folds *to* it, so it also matches the swap (a stored KELVIN SIGN U+212A answers both
+  `k.md` and `K.MD`). The argument is written at the function.
+- **Tests, failing first** (Linux path, folding emulated; `ıNOTE.md` and `2024` added to the fixture):
+  "a non-ASCII name that folds onto a differently spelled entry is not a child" — **red against
+  `5c46ae541`'s `fsTree.ts`** (`ınote.md` was found), green now; "a non-ASCII name listed exactly
+  is found, by the listing" (also red before: the old code never listed); "a name with no letters is
+  looked up without a probe or a listing" — `lstat` called for `2024` only, no `readdirSync` (already
+  true before, now pinned). Existing cases kept. ts-json-base 100 % on all four metrics.
+- **Cycle-guard cost (CodeRabbit 4738643077).** A reachable chain can hold every stored edge, so
+  `CAPABILITIES.md` ("never every stored edge"), `orchestrator.ts` (same) and `cycleGuard.ts` ("not
+  the vault") now say the guard does not *unconditionally* visit every stored edge / the vault, and
+  that in the worst case the reachable chain is all of it. A branch grep for "never every", "not the
+  vault" and "rest of the vault" leaves only write-selection claims ("a write's selections cost its
+  scope, not the vault"), which are accurate, a test comment about an index projection, and the
+  stream README, which the coordinator is updating.
+

@@ -818,7 +818,8 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     }
     if (this._cycleGuard === 'reject') {
       // Reachability over the snapshot's own links, from the proposed edges only: the
-      // walk visits what those edges can reach, never every stored edge.
+      // walk visits what those edges can reach rather than unconditionally visiting every stored
+      // edge (in the worst case the reachable chain holds them all).
       const guard: Result<true> = assertNoCyclesFrom(
         (node) => snapshot.get(node)?.envelope.links.map((link) => link.target) ?? [],
         edges.map((e) => ({ source: e.source, target: e.edge.target, type: e.edge.type }))

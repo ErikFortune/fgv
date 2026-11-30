@@ -66,17 +66,6 @@ function _isWithin(outer: string, inner: string): boolean {
 }
 
 /**
- * The other spellings a case-insensitive or Unicode-normalizing directory treats as `name`: its
- * case-swapped form and its NFC and NFD forms, where they differ from `name`.
- */
-function _spellingVariants(name: string): ReadonlyArray<string> {
-  const swapped = Array.from(name, (c) => (c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase())).join(
-    ''
-  );
-  return [...new Set([swapped, name.normalize('NFC'), name.normalize('NFD')])].filter((v) => v !== name);
-}
-
-/**
  * Whether the entry `lstat` found for `name` in `dir` is listed under exactly that spelling.
  *
  * @remarks
@@ -89,9 +78,18 @@ function _spellingVariants(name: string): ReadonlyArray<string> {
  *   compared — the parents may be links the real path resolves; `name` is known not to be one. If
  *   the real path cannot be read (a racing delete, a refused permission), the listing decides.
  * - **Elsewhere** directories are case-sensitive unless marked otherwise (an ext4 `casefold`
- *   directory), and glibc's real path does not recover a folded spelling. So the lookup probes
- *   `name`'s other spellings: if none is the same entry, the directory distinguishes spellings and
- *   the lookup found `name` itself; if one is, the directory folds and the listing decides.
+ *   directory), and glibc's real path does not recover a folded spelling, so:
+ *   - a name with any non-ASCII character is decided by the listing. Record ids and file names are
+ *     ASCII in practice, so this is rare;
+ *   - an ASCII name with a letter is probed once, under its ASCII case swap. If that is the same
+ *     entry the directory folds, and the listing decides; otherwise the lookup found `name` itself;
+ *   - an ASCII name with no letter is accepted as found.
+ *
+ * The probe is complete for an ASCII name: under Unicode case folding and canonical normalization,
+ * any stored name that folds equal to an ASCII name folds *to* that ASCII name, so it also matches
+ * the swapped form (a stored `K.md` spelled with KELVIN SIGN U+212A answers both `k.md` and `K.MD`). A non-ASCII
+ * name has no such closure — a stored `ıNOTE.md` (dotless i, U+0131) answers `ınote.md` but not its
+ * swap `INOTE.MD` — which is why it is listed rather than probed.
  */
 function _spelledExactly(dir: string, name: string, found: fs.Stats): boolean {
   const listed = (): boolean => fs.readdirSync(dir).includes(name);
@@ -101,10 +99,15 @@ function _spelledExactly(dir: string, name: string, found: fs.Stats): boolean {
       () => path.basename(fs.realpathSync.native(path.join(dir, name))) === name
     ).orDefaultWith(listed);
   }
-  const folds = _spellingVariants(name).some((variant) => {
-    const other = fs.lstatSync(path.join(dir, variant), { throwIfNoEntry: false });
-    return other !== undefined && other.dev === found.dev && other.ino === found.ino;
-  });
+  if (Array.from(name).some((c) => c > '\u007f')) {
+    return listed();
+  }
+  const swapped = name.replace(/[a-z]/gi, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+  if (swapped === name) {
+    return true;
+  }
+  const other = fs.lstatSync(path.join(dir, swapped), { throwIfNoEntry: false });
+  const folds = other !== undefined && other.dev === found.dev && other.ino === found.ino;
   return !folds || listed();
 }
 

@@ -369,8 +369,10 @@ export interface IFileTreeDirectoryItem<TCT extends string = string> {
    * name differs from `name` in case or normalization form is not returned, exactly as a `find` over
    * the listing by name would not return it. On a filesystem a lookup lists nothing on macOS and
    * Windows (the spelling is confirmed from the entry's native real path, and only an unreadable
-   * real path falls back to a listing) or in an ordinary Linux directory (a probe of the name's other
-   * spellings finds no alias); a Linux directory that folds spellings (ext4 `casefold`) is listed.
+   * real path falls back to a listing) or, for an ASCII name, in an ordinary Linux directory (one
+   * probe under the name's ASCII case swap finds no alias; a name without letters is not probed). A
+   * Linux directory that folds spellings (ext4 `casefold`) is listed, as is any name with a non-ASCII
+   * character on Linux — rare, since record ids and file names are ASCII in practice.
    * @param name - The child's name, a single path segment.
    * @returns `Success` with the child or `undefined`, or `Failure` when the directory cannot be read.
    */

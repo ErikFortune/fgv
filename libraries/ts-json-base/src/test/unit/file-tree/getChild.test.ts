@@ -126,7 +126,7 @@ describe('getChild / getChildItem', () => {
   describe('filesystem that resolves names case-insensitively', () => {
     let at: string;
     let hal: FsFileTreeAccessors;
-    const onDisk: ReadonlyArray<string> = ['NOTE.md', 'Knowledge', 'plain.md'];
+    const onDisk: ReadonlyArray<string> = ['NOTE.md', 'Knowledge', 'plain.md', '\u0131NOTE.md', '2024'];
     const realLstat: typeof fs.lstatSync = fs.lstatSync;
     const realRealpath: typeof fs.realpathSync.native = fs.realpathSync.native;
 
@@ -142,6 +142,9 @@ describe('getChild / getChildItem', () => {
       fs.writeFileSync(path.join(at, 'NOTE.md'), 'upper');
       fs.mkdirSync(path.join(at, 'Knowledge'));
       fs.writeFileSync(path.join(at, 'plain.md'), 'plain');
+      // A dotless i (U+0131): its uppercase is ASCII 'I', so no ASCII case swap reaches it.
+      fs.writeFileSync(path.join(at, '\u0131NOTE.md'), 'dotless');
+      fs.writeFileSync(path.join(at, '2024'), 'digits');
       hal = new FsFileTreeAccessors({ prefix: at, mutable: true });
       // Emulate a case-insensitive directory: a name resolves to the entry that matches it ignoring
       // case. (No listing inside the mock, so `readdirSync` calls are the code's own.)
@@ -228,6 +231,33 @@ describe('getChild / getChildItem', () => {
             expect(shape(item)).toEqual(listed(dir, name))
           );
         }
+      });
+
+      test('a non-ASCII name that folds onto a differently spelled entry is not a child', () => {
+        const dir = DirectoryItem.create(at, hal).orThrow();
+        expect(dir.getChild('\u0131note.md')).toSucceedWith(undefined);
+        expect(listed(dir, '\u0131note.md')).toBeUndefined();
+      });
+
+      test('a non-ASCII name listed exactly is found, by the listing', () => {
+        const dir = DirectoryItem.create(at, hal).orThrow();
+        const readdir = jest.spyOn(fs, 'readdirSync');
+        expect(dir.getChild('\u0131NOTE.md')).toSucceedAndSatisfy((item: FileTreeItem | undefined) =>
+          expect(item?.name).toBe('\u0131NOTE.md')
+        );
+        expect(readdir).toHaveBeenCalled();
+      });
+
+      test('a name with no letters is looked up without a probe or a listing', () => {
+        const dir = DirectoryItem.create(at, hal).orThrow();
+        const lstat = jest.mocked(fs.lstatSync);
+        lstat.mockClear();
+        const readdir = jest.spyOn(fs, 'readdirSync');
+        expect(dir.getChild('2024')).toSucceedAndSatisfy((item: FileTreeItem | undefined) =>
+          expect(item?.type).toBe('file')
+        );
+        expect(lstat.mock.calls.map((call) => path.basename(String(call[0])))).toEqual(['2024']);
+        expect(readdir).not.toHaveBeenCalled();
       });
     });
   });
