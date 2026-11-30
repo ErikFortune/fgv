@@ -476,4 +476,12 @@ Test log is not clobbered: its `wc -c` and its NUL-stripped size are equal (7892
 - **Stage-5 comment.** `orchestrator.ts`'s note that a collapsed duplicate or layer-2 conflict is
   never accepted as an edge target now carries the same exception as elsewhere: unless, after
   redirects, its address still resolves to a writable sibling or an existing snapshot record.
+- **Injected-index guarantee narrowed (CodeRabbit 4738419268).** `_persist` re-checks only the
+  address it wrote and a delete removes only the address it deleted, so an injected index whose
+  membership of record B changes when record A is patched (e.g. "only the newest record") can leave
+  B in the snapshot. Not supported, by decision: the snapshot mirrors an injected index's membership
+  **per record**, as of open and as each record is written or deleted. `IMemoryIndex`'s contract now
+  states that rule in one sentence (membership follows from a record's own `rebuild` / `patch`
+  alone), and the store's `index` TSDoc and `CAPABILITIES.md` say an index outside it may leave a
+  hidden record matching. No code change, no test.
 

@@ -88,7 +88,10 @@ function toEntry(entry: IIndexedMemoryRecord): IIndexedMemoryEntry {
  * *how* they are looked up; it may not change *which* entries exist or *what any
  * envelope says*. Concretely, {@link IMemoryIndex.entries} must return exactly
  * one entry per record the store has written and not deleted, and each entry's
- * envelope must be the one the store patched in.
+ * envelope must be the one the store patched in. Membership is per record: whether
+ * a record is among `entries()` follows from that record's own `rebuild` / `patch`
+ * alone, never from a write to another record — the store mirrors it record by
+ * record, as of open and as each record is written or deleted.
  *
  * An index that filters, truncates, deduplicates, or synthesizes entries is not
  * a conforming implementation, and the reason is not tidiness: **the store's

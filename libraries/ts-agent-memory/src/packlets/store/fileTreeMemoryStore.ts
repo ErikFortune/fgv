@@ -193,6 +193,13 @@ export interface IFileTreeMemoryStoreCreateParams {
    * index; the FileTree remains the source of truth and the index stays a derived
    * view.
    *
+   * The snapshot behind {@link IMemoryStore.openEntrySnapshot | openEntrySnapshot}
+   * mirrors an injected index's membership per record: as of open, and for each
+   * record as that record is written or deleted. An index whose membership of one
+   * record depends on writes to another (say, "only the newest record") is outside
+   * the {@link IMemoryIndex} contract, and a record it has since hidden may still
+   * match in the snapshot.
+   *
    * @remarks
    * **This is an instrumentation seam, NOT a resident-memory fix.** The intended
    * use is wrapping the shipped {@link MemoryIndex} in a decorator that counts and
