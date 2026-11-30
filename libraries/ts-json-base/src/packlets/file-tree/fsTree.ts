@@ -34,6 +34,7 @@ import {
 } from './fileTreeAccessors';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import {
   captureResult,
   Converter,
@@ -50,6 +51,7 @@ import { DirectoryItem } from './directoryItem';
 import { FileItem } from './fileItem';
 import { isPathMutable } from './filterSpec';
 import {
+  captureFsResult,
   cleanupAtomicTemporaries,
   commitFileAtomically,
   defaultAtomicFsOperations,
@@ -62,6 +64,70 @@ import {
  */
 function _isWithin(outer: string, inner: string): boolean {
   return inner === outer || inner.startsWith(outer.endsWith(path.sep) ? outer : `${outer}${path.sep}`);
+}
+
+/**
+ * Whether the entry `lstat` found for `name` in `dir` is listed under exactly that spelling.
+ *
+ * @remarks
+ * A case-insensitive or normalizing directory resolves a lookup to an entry spelled differently, so
+ * finding an entry does not prove the listing holds `name`.
+ *
+ * - **macOS and Windows** volumes fold spellings by default, and their native real path
+ *   (`realpath(3)`, `GetFinalPathNameByHandle`) reports each component as spelled on disk: the last
+ *   component equals `name` exactly when the listing would show `name`. Only that component is
+ *   compared — the parents may be links the real path resolves; `name` is known not to be one. If
+ *   the real path cannot be read (a racing delete, a refused permission), the listing decides.
+ * - **Elsewhere** folding belongs to the directory, not to the name: an ordinary directory matches
+ *   bytes exactly, so a successful `lstat` already found `name` itself, while an ext4 `casefold`
+ *   directory matches on a folded key and glibc's real path does not recover the stored spelling.
+ *   The lookup therefore asks whether *this directory* folds. Swapping the case of `name`'s ASCII
+ *   letters, and nothing else, gives a name with the same folded key, so in a folding directory it
+ *   reaches the same entry — whatever that entry's stored spelling (a dotless `ı`, a soft hyphen, a
+ *   KELVIN SIGN) — and in an ordinary one it reaches another entry or none. Same entry: the
+ *   directory folds, and the listing decides. Otherwise the lookup stands. A hard link from the
+ *   swapped name to the same entry in an ordinary directory also sends it to the listing, which
+ *   costs a listing and is still correct. A name with no ASCII letter has no swap to probe, so the
+ *   listing decides; such names (digits only, say) are rare.
+ */
+function _spelledExactly(dir: string, name: string, found: fs.Stats): boolean {
+  const listed = (): boolean => fs.readdirSync(dir).includes(name);
+  const platform = os.platform();
+  if (platform === 'darwin' || platform === 'win32') {
+    return captureResult(
+      () => path.basename(fs.realpathSync.native(path.join(dir, name))) === name
+    ).orDefaultWith(listed);
+  }
+  const swapped = name.replace(/[a-z]/gi, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+  if (swapped === name) {
+    return listed();
+  }
+  const other = fs.lstatSync(path.join(dir, swapped), { throwIfNoEntry: false });
+  const folds = other !== undefined && other.dev === found.dev && other.ino === found.ino;
+  return !folds || listed();
+}
+
+/**
+ * The `lstat` failures that leave the listing able to answer: a name too long to look up, which no
+ * listing holds, and a refused search permission on a directory that can still be read.
+ */
+const _listingDecides: ReadonlySet<string | undefined> = new Set(['ENAMETOOLONG', 'EACCES', 'EPERM']);
+
+/**
+ * Whether `name` names an entry of `dir` at all: one path segment that resolves directly beneath it.
+ * A Windows name holding a `:` (a drive-relative `C:x`, or a stream) can never be listed there.
+ */
+function _isChildName(dir: string, name: string, childPath: string): boolean {
+  return (
+    name.length > 0 &&
+    name !== '.' &&
+    name !== '..' &&
+    !name.includes('/') &&
+    !name.includes(path.sep) &&
+    !path.isAbsolute(name) &&
+    !(os.platform() === 'win32' && name.includes(':')) &&
+    path.dirname(childPath) === dir
+  );
 }
 
 /**
@@ -512,6 +578,47 @@ export class FsFileTreeAccessors<TCT extends string = string>
         return children;
       })
     );
+  }
+
+  /**
+   * {@inheritDoc FileTree.IFileTreeAccessors.getChildItem}
+   */
+  public getChildItem(dirPath: string, name: string): Result<FileTreeItem<TCT> | undefined> {
+    return this._resolveConfined(dirPath).onSuccess((absolutePath) => {
+      const fullPath = this.resolveAbsolutePath(absolutePath, name);
+      if (!_isChildName(absolutePath, name, fullPath)) {
+        // Not a single segment of this directory, so no listing could contain it.
+        return succeed(undefined);
+      }
+      const fromListing = (): Result<FileTreeItem<TCT> | undefined> =>
+        this.getChildren(absolutePath).onSuccess((children) =>
+          succeed(children.find((child) => child.name === name))
+        );
+      const found = captureFsResult(() => fs.lstatSync(fullPath, { throwIfNoEntry: false }));
+      if (found.isFailure()) {
+        return _listingDecides.has(found.detail) ? fromListing() : fail(found.message);
+      }
+      const stat = found.value;
+      if (stat === undefined) {
+        // Absent — but a listing of a missing path or a non-directory fails rather than coming back
+        // empty, and the listing is what this answers for.
+        return captureResult(() => fs.statSync(absolutePath).isDirectory()).onSuccess((isDirectory) =>
+          isDirectory ? succeed(undefined) : fromListing()
+        );
+      }
+      // `lstat` reports an entry the way the `Dirent`s behind `getChildren` do: a symbolic link,
+      // socket or other special entry is neither a file nor a directory, so it is `undefined` here
+      // exactly as it is absent from the listing.
+      return captureResult(() => {
+        if (!(stat.isDirectory() || stat.isFile()) || !_spelledExactly(absolutePath, name, stat)) {
+          // A special entry, or one found under another spelling: the listing shows neither as `name`.
+          return undefined;
+        }
+        return stat.isDirectory()
+          ? DirectoryItem.create<TCT>(fullPath, this).orThrow()
+          : FileItem.create<TCT>(fullPath, this).orThrow();
+      });
+    });
   }
 
   /**

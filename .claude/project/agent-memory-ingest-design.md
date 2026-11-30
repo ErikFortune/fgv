@@ -38,6 +38,30 @@ The store is snapshotted **once**, before stage 4. Resolution, edge validation, 
 all reason over that single pre-ingest snapshot, indexed by canonical scope-qualified address
 (`edgeTargetKey(scope, id)`) so a filename stem reused across scopes never aliases.
 
+The snapshot is `IMemoryStore.openEntrySnapshot()`: a copy-on-write view of the store's index, not
+a read of the vault. Opening it is O(1); its lookups (by address, by scope, by exact-body key) touch
+no file and keep answering as of the moment it was opened across every host hook stages 4 and 5
+await. Writes still happen while it is open — **a host hook (a resolver, an embedder) or a
+concurrent caller** can write the store between two checks — but none of them changes a snapshot
+answer, and the orchestrator's own writes all come in stage 6, after the snapshot is released. That
+is why a `merge-into` still writes under the pre-ingest `seq`, and why layer 2, the one stage that
+reads a body, compares each
+neighbour's current `seq` with the snapshot's: a neighbour rewritten or deleted since makes that
+candidate a `conflict` with `cause: 'neighbour-moved'` rather than a resolver judgement of a body the
+write would not be conditioned on. Such an outcome carries **no `resolution`** (no verdict was
+reached), names the neighbour scope-qualified in `conflict.neighbour`, and keeps the candidate's own
+id in `id`; a store-refused `merge-into` is `cause: 'merge-target-moved'`, keeps its verdict, and
+its `id` is the merge target. The neighbour check is all-or-nothing over the above-threshold
+neighbours the snapshot holds, and conflicts are not retried, so a neighbour that is rewritten often
+can make candidates similar to it conflict repeatedly. A conflicted candidate is withheld from
+`relate` and not redirected, so an extractor edge naming its address fails the item unless, after
+redirects, that address still resolves to a writable sibling (another candidate at the same address)
+or an existing snapshot record (§3). Ingest therefore does no unconditional whole-vault scan: stages 4–5 do work in
+proportion to the item's candidates, their scopes and the neighbours the vector index returns; the
+cycle guard's walk grows with the chain reachable from the proposed edges (stored links plus
+proposals already accepted in the pass), which in the worst case is the whole vault; and
+stage 6's puts cost the size of their scope.
+
 ---
 
 ## §1 — Layer-1 exact dedup
@@ -183,7 +207,11 @@ Two deliberate limits:
 ## §4 — The write-time cycle guard
 
 `cycleGuard: 'reject'` (the default) enforces **global directed acyclicity** over the link graph:
-the union of every outbound edge already in the snapshot and every edge proposed by this pass. `'off'`
+the union of every outbound edge already in the snapshot and every edge proposed by this pass. It
+does not enumerate that union: for each proposed edge it walks reachability from the edge's target
+over the snapshot's stored `links` **and the proposals already accepted earlier in this pass**
+(`assertNoCyclesFrom`), so it visits only what is reachable from that target — which in the worst
+case is the whole vault. `'off'`
 disables the constraint for deployments whose link graphs are legitimately cyclic (e.g. mutual
 associative links).
 

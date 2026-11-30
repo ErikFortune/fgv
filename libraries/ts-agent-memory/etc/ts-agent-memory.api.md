@@ -15,6 +15,9 @@ import { Result } from '@fgv/ts-utils';
 import { StringOneOf } from '@fgv/ts-utils';
 
 // @public
+export type AdmissionCohort = () => Result<ReadonlyArray<IMemoryRecord<unknown>>>;
+
+// @public
 export type AdmissionDecision = {
     readonly decision: 'accept';
 } | {
@@ -37,6 +40,9 @@ export class AsOfRetriever implements IMemoryRetriever {
 
 // @public
 export function assertNoCycles(existing: ReadonlyArray<ICycleGuardEdge>, proposed: ReadonlyArray<ICycleGuardEdge>): Result<true>;
+
+// @public
+export function assertNoCyclesFrom(existing: CycleGuardSuccessors, proposed: ReadonlyArray<ICycleGuardEdge>): Result<true>;
 
 // @public
 export function assertPortableFilenameStem(stem: string): Result<string>;
@@ -81,6 +87,9 @@ export class CurrentValidRetriever implements IMemoryRetriever {
 export type CycleGuardMode = 'reject' | 'off';
 
 // @public
+export type CycleGuardSuccessors = (node: IEdgeTarget) => ReadonlyArray<IEdgeTarget>;
+
+// @public
 export type DedupScope = 'content' | 'entity';
 
 // @public
@@ -120,10 +129,22 @@ export function embeddingRefOf(envelope: IMemoryEnvelope): string | undefined;
 export type EntityId = Brand<string, 'EntityId'>;
 
 // @public
+export class EntrySnapshotIndex {
+    static create(): Result<EntrySnapshotIndex>;
+    delete(target: IEdgeTarget): Result<IEdgeTarget>;
+    open(): IMemoryEntrySnapshot;
+    put(item: IKeyedMemoryEntry): Result<IKeyedMemoryEntry>;
+    rebuild(items: ReadonlyArray<IKeyedMemoryEntry>): Result<number>;
+}
+
+// @public
 export const envelopeConverter: Converter<IMemoryEnvelope>;
 
 // @public
 export const envelopeYamlConverter: Converter<IMemoryEnvelope>;
+
+// @public
+export function exactBodyKey(kind: Kind, body: string): Result<string>;
 
 // @public
 export class FileTreeMemoryStore implements IMemoryStore {
@@ -140,6 +161,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
     list(selection: MemoryListSelection): Promise<Result<ReadonlyArray<IMemoryRecord<unknown>>>>;
     listEntries(): Promise<Result<ReadonlyArray<IIndexedMemoryEntry>>>;
     listScoped(): Promise<Result<ReadonlyArray<IScopedMemoryRecord>>>;
+    openEntrySnapshot(): Result<IMemoryEntrySnapshot>;
     put(record: IMemoryRecord<unknown>, options?: IMemoryWriteOptions): Promise<MemoryWriteResult<IMemoryRecord<unknown>>>;
     reconcile(kind: Kind, artifact: DerivedArtifact): Promise<Result<ReconcileReport>>;
     resolveIdentity(kind: Kind, entityId: EntityId): Result<IIdentityCodecResult>;
@@ -291,6 +313,12 @@ export interface IEnvelopeCarrier {
 }
 
 // @public
+export interface IExactBodyCohort {
+    readonly matches: ReadonlyArray<IIndexedMemoryEntry>;
+    readonly unkeyable: ReadonlyArray<IUnkeyableMemoryBody>;
+}
+
+// @public
 export interface IFactExtractor {
     extract(item: IIngestItem, classification: IMemoryClassification): Promise<Result<ReadonlyArray<ICandidateRecord>>>;
 }
@@ -424,15 +452,16 @@ export interface IIndexedMemoryRecord {
 }
 
 // @public
-export interface IIngestedRecordResult {
+export type IIngestedRecordResult = IResolvedIngestedRecordResult | INeighbourConflictIngestedRecordResult;
+
+// @public
+export interface IIngestedRecordResultBase {
     readonly candidate: ICandidateRecord;
-    readonly conflict?: IMemoryWriteConflict;
     readonly disposition: IngestDisposition;
     readonly edges: ReadonlyArray<ICandidateEdge>;
     readonly id: MemoryId;
     readonly interlock?: 'temporal-versioned';
     readonly record?: IMemoryRecord<unknown>;
-    readonly resolution: ResolutionVerdict;
 }
 
 // @public
@@ -447,6 +476,28 @@ export interface IIngestItem {
 export interface IIngestItemResult {
     readonly item: IIngestItem;
     readonly records: ReadonlyArray<IIngestedRecordResult>;
+}
+
+// @public
+export interface IIngestMergeConflict extends IMemoryWriteConflict {
+    readonly cause: 'merge-target-moved';
+}
+
+// @public
+export interface IIngestNeighbourConflict {
+    readonly cause: 'neighbour-moved';
+    readonly code: 'conflict';
+    readonly current: MemoryWriteExpectation;
+    readonly expected: number;
+    readonly neighbour: IEdgeTarget;
+}
+
+// @public
+export interface IKeyedMemoryEntry {
+    readonly bodyType: string;
+    // (undocumented)
+    readonly entry: IIndexedMemoryEntry;
+    readonly exactBodyKey: string | undefined;
 }
 
 // @public
@@ -471,6 +522,16 @@ export interface IMemoryClassifier {
 // @public
 export interface IMemoryDeleteOptions {
     readonly expected?: number;
+}
+
+// @public
+export interface IMemoryEntrySnapshot {
+    entries(): ReadonlyArray<IIndexedMemoryEntry>;
+    exactBody(scope: MemoryScopeKey, kind: Kind, key: string): IExactBodyCohort;
+    get(target: IEdgeTarget): IIndexedMemoryEntry | undefined;
+    inScope(scope: MemoryScopeKey): ReadonlyArray<IIndexedMemoryEntry>;
+    readonly kinds: ReadonlyArray<Kind>;
+    release(): void;
 }
 
 // @public
@@ -504,6 +565,7 @@ export interface IMemoryIndex {
     byRecency(): ReadonlyArray<IIndexedMemoryEntry>;
     byTag(tag: Tag): ReadonlyArray<IIndexedMemoryEntry>;
     entries(): ReadonlyArray<IIndexedMemoryEntry>;
+    entriesInScope?(scope: MemoryScopeKey): ReadonlyArray<IIndexedMemoryEntry>;
     get(target: IEdgeTarget): IIndexedMemoryEntry | undefined;
     patch(op: MemoryIndexPatchOp, entry: IIndexedMemoryRecord): Result<IIndexedMemoryRecord>;
     rebuild(entries: ReadonlyArray<IIndexedMemoryEntry>): Result<number>;
@@ -639,6 +701,7 @@ export interface IMemoryStore extends IMemoryRecordResolver, IIdentityResolver {
     list(selection: MemoryListSelection): Promise<Result<ReadonlyArray<IMemoryRecord<unknown>>>>;
     listEntries(): Promise<Result<ReadonlyArray<IIndexedMemoryEntry>>>;
     listScoped(): Promise<Result<ReadonlyArray<IScopedMemoryRecord>>>;
+    openEntrySnapshot(): Result<IMemoryEntrySnapshot>;
     put(record: IMemoryRecord<unknown>, options?: IMemoryWriteOptions): Promise<MemoryWriteResult<IMemoryRecord<unknown>>>;
     reconcile(kind: Kind, artifact: DerivedArtifact): Promise<Result<ReconcileReport>>;
 }
@@ -724,6 +787,17 @@ export interface IMergeStrategy {
 export function indexedRecordMatchesQuery(entry: IIndexedMemoryEntry, query: IMemoryQuery): boolean;
 
 // @public
+export interface INeighbourConflictIngestedRecordResult extends IIngestedRecordResultBase {
+    readonly conflict: IIngestNeighbourConflict;
+    // (undocumented)
+    readonly disposition: 'conflict';
+    readonly resolution?: undefined;
+}
+
+// @public
+export type IngestConflict = IIngestMergeConflict | IIngestNeighbourConflict;
+
+// @public
 export type IngestDisposition = 'written' | 'deduped' | 'merged' | 'conflict';
 
 // @public
@@ -788,6 +862,12 @@ export interface IRelationContext {
 // @public
 export interface IRelationExtractor {
     relate(context: IRelationContext): Promise<Result<ReadonlyArray<ICandidateEdge>>>;
+}
+
+// @public
+export interface IResolvedIngestedRecordResult extends IIngestedRecordResultBase {
+    readonly conflict?: IIngestMergeConflict;
+    readonly resolution: ResolutionVerdict;
 }
 
 // @public
@@ -865,6 +945,14 @@ export interface ITemporalVersionAddress {
 }
 
 // @public
+export interface IUnkeyableMemoryBody {
+    // (undocumented)
+    readonly bodyType: string;
+    // (undocumented)
+    readonly entry: IIndexedMemoryEntry;
+}
+
+// @public
 export interface IVectorIndex {
     add(target: IEdgeTarget, vector: Float32Array): Promise<Result<string>>;
     has(target: IEdgeTarget): Promise<Result<boolean>>;
@@ -915,7 +1003,7 @@ export interface IWholeVaultScan {
 
 // @public
 export interface IWritePolicy {
-    admit(incoming: IMemoryRecord<unknown>, existing: ReadonlyArray<IMemoryRecord<unknown>>): Result<AdmissionDecision>;
+    admit(incoming: IMemoryRecord<unknown>, existing: AdmissionCohort): Result<AdmissionDecision>;
     applyUpdate(existing: IMemoryRecord<unknown>, patch: Record<string, unknown>): Result<IMemoryRecord<unknown>>;
     readonly dedupScope?: DedupScope;
     readonly mutableFields: ReadonlyArray<string>;
@@ -923,6 +1011,9 @@ export interface IWritePolicy {
 
 // @public
 export function joinFrontmatter(frontmatter: string, body: string): string;
+
+// @public
+export function keyedMemoryEntry(entry: IIndexedMemoryEntry, body: unknown): IKeyedMemoryEntry;
 
 // @public
 export type Kind = Brand<string, 'Kind'>;
@@ -937,7 +1028,7 @@ export class KnowledgeIdentityCodec implements IIdentityCodec {
 
 // @public
 export class KnowledgeLwwPolicy implements IWritePolicy {
-    admit(__incoming: IMemoryRecord<unknown>, __existing: ReadonlyArray<IMemoryRecord<unknown>>): Result<AdmissionDecision>;
+    admit(__incoming: IMemoryRecord<unknown>, __existing: AdmissionCohort): Result<AdmissionDecision>;
     applyUpdate(existing: IMemoryRecord<unknown>, patch: Record<string, unknown>): Result<IMemoryRecord<unknown>>;
     static create(): Result<KnowledgeLwwPolicy>;
     readonly dedupScope: DedupScope;
@@ -982,7 +1073,7 @@ export function materializePage<T extends IIndexedMemoryEntry>(selected: Readonl
 
 // @public
 export class MemoryCapCullPolicy implements IWritePolicy {
-    admit(__incoming: IMemoryRecord<unknown>, existing: ReadonlyArray<IMemoryRecord<unknown>>): Result<AdmissionDecision>;
+    admit(__incoming: IMemoryRecord<unknown>, existing: AdmissionCohort): Result<AdmissionDecision>;
     applyUpdate(existing: IMemoryRecord<unknown>, patch: Record<string, unknown>): Result<IMemoryRecord<unknown>>;
     static create(params: IMemoryCapCullPolicyParams): Result<MemoryCapCullPolicy>;
     readonly dedupScope: DedupScope;
@@ -1016,6 +1107,7 @@ export class MemoryIndex implements IMemoryIndex {
     byTag(tag: Tag): ReadonlyArray<IIndexedMemoryEntry>;
     static create(): Result<MemoryIndex>;
     entries(): ReadonlyArray<IIndexedMemoryEntry>;
+    entriesInScope(scope: MemoryScopeKey): ReadonlyArray<IIndexedMemoryEntry>;
     get(target: IEdgeTarget): IIndexedMemoryEntry | undefined;
     patch(op: MemoryIndexPatchOp, entry: IIndexedMemoryRecord): Result<IIndexedMemoryRecord>;
     rebuild(entries: ReadonlyArray<IIndexedMemoryEntry>): Result<number>;
@@ -1140,7 +1232,7 @@ export function scanEveryRecord(options?: {
 }): IWholeVaultScan;
 
 // @public
-export function scopedAddressOf(record: IMemoryRecord<unknown>, resolver: IIdentityResolver): Result<IEdgeTarget>;
+export function scopedAddressOf(record: IEnvelopeCarrier, resolver: IIdentityResolver): Result<IEdgeTarget>;
 
 // @public
 export class ScoreUnionMergeStrategy implements IMergeStrategy {
@@ -1217,7 +1309,7 @@ export function temporalUnwiredMessage(kind?: Kind): string;
 
 // @public
 export class TemporalVersionedPolicy implements IWritePolicy {
-    admit(__incoming: IMemoryRecord<unknown>, __existing: ReadonlyArray<IMemoryRecord<unknown>>): Result<AdmissionDecision>;
+    admit(__incoming: IMemoryRecord<unknown>, __existing: AdmissionCohort): Result<AdmissionDecision>;
     applyUpdate(existing: IMemoryRecord<unknown>, patch: Record<string, unknown>): Result<IMemoryRecord<unknown>>;
     static create(): Result<TemporalVersionedPolicy>;
     readonly dedupScope: DedupScope;

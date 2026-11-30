@@ -47,6 +47,22 @@ export type AdmissionDecision =
     };
 
 /**
+ * The admission cohort a write policy may consult, materialized only when called.
+ *
+ * @remarks
+ * On the flat path it is the records in the incoming record's scope of the same kind, EXCLUDING
+ * the record at the incoming record's target id — empty on a first write into an empty cohort.
+ * Excluding the target id makes the post-write count uniform (`existing().length + 1`) across
+ * first-writes and same-id updates. On the versioned path it is the entity's whole version history.
+ *
+ * Calling it reads every record of the cohort, which grows with the scope, so a policy calls it
+ * only when its decision depends on the cohort (a cap that might be reached). Its failure is a read
+ * failure, which a policy passes through.
+ * @public
+ */
+export type AdmissionCohort = () => Result<ReadonlyArray<IMemoryRecord<unknown>>>;
+
+/**
  * A per-kind write policy, injected at store construction. Invoked AFTER
  * content-hash dedup (dedup is always pre-policy). The policy decides
  * admission and, on update, applies a JSON Merge Patch (RFC-7386) restricted
@@ -72,18 +88,12 @@ export interface IWritePolicy {
   /**
    * Determine whether the incoming record is admitted.
    * @param incoming - The record about to be written.
-   * @param existing - The admission cohort the kind's cap applies to: the
-   * records in the same scope of the same kind, EXCLUDING the record at
-   * `incoming`'s target id. Empty on a first write into an empty cohort.
-   * Excluding the target id makes the post-write count uniform
-   * (`existing.length + 1`) across first-writes and same-id updates. A
-   * last-write-wins policy that has no cap ignores this argument.
+   * @param existing - The admission cohort the kind's cap applies to, on demand: see
+   * {@link AdmissionCohort}. A policy that never calls it costs the write no reads, so a
+   * last-write-wins policy with no cap — and any policy that delegates to one — reads no siblings.
    * @returns A {@link AdmissionDecision}.
    */
-  admit(
-    incoming: IMemoryRecord<unknown>,
-    existing: ReadonlyArray<IMemoryRecord<unknown>>
-  ): Result<AdmissionDecision>;
+  admit(incoming: IMemoryRecord<unknown>, existing: AdmissionCohort): Result<AdmissionDecision>;
 
   /**
    * Apply a JSON Merge Patch (RFC-7386) to the mutable fields of an existing
@@ -210,11 +220,8 @@ export class KnowledgeLwwPolicy implements IWritePolicy {
   }
 
   /** {@inheritDoc IWritePolicy.admit} */
-  public admit(
-    __incoming: IMemoryRecord<unknown>,
-    __existing: ReadonlyArray<IMemoryRecord<unknown>>
-  ): Result<AdmissionDecision> {
-    // Last-write-wins: always accept. No cap, no cull.
+  public admit(__incoming: IMemoryRecord<unknown>, __existing: AdmissionCohort): Result<AdmissionDecision> {
+    // Last-write-wins: always accept. No cap, no cull — so the cohort is never read.
     return succeed({ decision: 'accept' });
   }
 
@@ -352,7 +359,7 @@ const CAP_CULL_REQUIRED_FIELDS: ReadonlySet<string> = new Set<string>([
  * - **Eviction boundary.** `admit` only DECIDES (returns the `MemoryId`s to
  *   evict); the store executes the file deletions and index patches. The
  *   `existing` cohort the cap counts against is whatever the store supplies to
- *   `admit`.
+ *   `admit`, and it is read only when a cap is set.
  * @public
  */
 export class MemoryCapCullPolicy implements IWritePolicy {
@@ -391,20 +398,24 @@ export class MemoryCapCullPolicy implements IWritePolicy {
   }
 
   /** {@inheritDoc IWritePolicy.admit} */
-  public admit(
-    __incoming: IMemoryRecord<unknown>,
-    existing: ReadonlyArray<IMemoryRecord<unknown>>
-  ): Result<AdmissionDecision> {
-    if (this._maxRecords === undefined || existing.length < this._maxRecords) {
+  public admit(__incoming: IMemoryRecord<unknown>, existing: AdmissionCohort): Result<AdmissionDecision> {
+    // Uncapped: accept without reading the cohort.
+    const maxRecords: number | undefined = this._maxRecords;
+    if (maxRecords === undefined) {
       return succeed({ decision: 'accept' });
     }
-    // Cap reached: evict the oldest by `created` ascending so the post-write
-    // count is exactly `maxRecords` (existing.length - maxRecords + 1 victims).
-    const evict: ReadonlyArray<MemoryId> = [...existing]
-      .sort((a, b) => a.envelope.created - b.envelope.created)
-      .slice(0, existing.length - this._maxRecords + 1)
-      .map((record) => record.envelope.id);
-    return succeed({ decision: 'cull-oldest', evict });
+    return existing().onSuccess((cohort) => {
+      if (cohort.length < maxRecords) {
+        return succeed<AdmissionDecision>({ decision: 'accept' });
+      }
+      // Cap reached: evict the oldest by `created` ascending so the post-write
+      // count is exactly `maxRecords` (cohort.length - maxRecords + 1 victims).
+      const evict: ReadonlyArray<MemoryId> = [...cohort]
+        .sort((a, b) => a.envelope.created - b.envelope.created)
+        .slice(0, cohort.length - maxRecords + 1)
+        .map((record) => record.envelope.id);
+      return succeed<AdmissionDecision>({ decision: 'cull-oldest', evict });
+    });
   }
 
   /** {@inheritDoc IWritePolicy.applyUpdate} */
@@ -542,10 +553,7 @@ export class TemporalVersionedPolicy implements IWritePolicy {
   }
 
   /** {@inheritDoc IWritePolicy.admit} */
-  public admit(
-    __incoming: IMemoryRecord<unknown>,
-    __existing: ReadonlyArray<IMemoryRecord<unknown>>
-  ): Result<AdmissionDecision> {
+  public admit(__incoming: IMemoryRecord<unknown>, __existing: AdmissionCohort): Result<AdmissionDecision> {
     // Invalidate-don't-delete: always accept. Superseded versions are retained
     // (invalidated), never culled.
     return succeed({ decision: 'accept' });

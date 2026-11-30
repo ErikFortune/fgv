@@ -10,7 +10,6 @@ import {
   captureResult,
   fail,
   mapResults,
-  mapSuccess,
   succeed,
   succeedWithDetail
 } from '@fgv/ts-utils';
@@ -33,6 +32,7 @@ import {
   MemoryScopeKey,
   RankProjector,
   isTemporalIdentityCodec,
+  edgeTargetKey,
   isVersionCurrent,
   selectCurrentVersion
 } from '../types';
@@ -44,12 +44,18 @@ import {
 } from '../converters';
 import { VectorMaintenance } from './vectorMaintenance';
 import { IDerivedStateCoverage } from './coverage';
+import {
+  EntrySnapshotIndex,
+  IKeyedMemoryEntry,
+  IMemoryEntrySnapshot,
+  keyedMemoryEntry
+} from './entrySnapshot';
 import { computeCoverage } from './storeCoverage';
 import { codecFor, resolveIdentity, verifyLoadedIdentity, verifyOccupantKind } from './storeIdentity';
 import {
   IScopeCoding,
-  decodeScopeDir,
   deleteRecordFile,
+  findRecordFile,
   resolveScopeDir,
   writeRecordFile
 } from './storeFileAccess';
@@ -77,6 +83,7 @@ import {
   MemoryRecordErrorMode
 } from './openReport';
 import { StoreRootSession } from './storeRootSession';
+import { IOpenWalkContext, collectRecordEntries } from './storeOpenWalk';
 import { SeqHighWater } from './storeSeq';
 import { isMutableMetadataUnchanged, projectAsOf, projectMutablePatch } from './storeMerge';
 import {
@@ -93,9 +100,6 @@ import {
   settleWrite,
   validateExpectation
 } from './storeWriteCondition';
-
-/** The on-disk extension for a memory record file. */
-const MEMORY_FILE_EXTENSION: string = '.md';
 
 /**
  * Parameters for {@link FileTreeMemoryStore.create}.
@@ -188,6 +192,14 @@ export interface IFileTreeMemoryStoreCreateParams {
    * kind, and {@link IMemoryStore.getById | getById}) go to the FileTree, not the
    * index; the FileTree remains the source of truth and the index stays a derived
    * view.
+   *
+   * The snapshot behind {@link IMemoryStore.openEntrySnapshot | openEntrySnapshot}
+   * mirrors an injected index's membership per record: as of open (in the index's
+   * `entries()` order, so equal bodies tie-break as a whole-vault `list` would), and
+   * for each record as that record is written or deleted. An index whose membership of one
+   * record depends on writes to another (say, "only the newest record") is outside
+   * the {@link IMemoryIndex} contract, and a record it has since hidden may still
+   * match in the snapshot.
    *
    * @remarks
    * **This is an instrumentation seam, NOT a resident-memory fix.** The intended
@@ -377,6 +389,8 @@ interface IInternalParams {
   readonly scopes: IScopeCoding;
   readonly clock: () => number;
   readonly index: IMemoryIndex;
+  /** Whether `index` was supplied by the caller, whose `entries()` may admit fewer records. */
+  readonly indexInjected: boolean;
   readonly observers: ReadonlyArray<IMemoryObserver>;
   readonly logger: Logging.ILogger;
   readonly vectorIndex?: IVectorIndex;
@@ -421,6 +435,8 @@ export class FileTreeMemoryStore implements IMemoryStore {
   private readonly _scopes: IScopeCoding;
   private readonly _clock: () => number;
   private readonly _index: IMemoryIndex;
+  private readonly _snapshots: EntrySnapshotIndex; // copy-on-write lookups, patched with `_index`
+  private readonly _indexInjected: boolean;
   private readonly _hasher: Hash.Crc32Normalizer;
   private readonly _observations: ObservationFanout;
   /** Record- and fragment-vector maintenance; every operation is best-effort. */
@@ -451,6 +467,8 @@ export class FileTreeMemoryStore implements IMemoryStore {
     this._scopes = params.scopes;
     this._clock = params.clock;
     this._index = params.index;
+    this._indexInjected = params.indexInjected;
+    this._snapshots = EntrySnapshotIndex.create().orThrow();
     this._hasher = new Hash.Crc32Normalizer();
     this._observations = new ObservationFanout(params.observers, params.clock, (m) => this._warnSwallowed(m));
     this._logger = params.logger;
@@ -532,6 +550,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
                 },
                 clock: params.clock ?? Date.now,
                 index,
+                indexInjected: params.index ? true : false,
                 observers: params.observers ?? [],
                 logger,
                 vectorIndex: params.vectorIndex,
@@ -662,6 +681,11 @@ export class FileTreeMemoryStore implements IMemoryStore {
   /** {@inheritDoc IMemoryStore.listEntries} */
   public async listEntries(): Promise<Result<ReadonlyArray<IIndexedMemoryEntry>>> {
     return succeed(this._index.entries());
+  }
+
+  /** {@inheritDoc IMemoryStore.openEntrySnapshot} */
+  public openEntrySnapshot(): Result<IMemoryEntrySnapshot> {
+    return succeed(this._snapshots.open());
   }
 
   /** {@inheritDoc IMemoryStore.listScoped} */
@@ -988,15 +1012,12 @@ export class FileTreeMemoryStore implements IMemoryStore {
       ) {
         return succeed({ record: existing, evicted: [] });
       }
-      // The admission cohort is the set of records the policy's cap applies to:
-      // every record in this scope of this kind EXCEPT the target id. On a first
-      // write the post-write count is `cohort.length + 1`; on an update the prior
-      // same-id record is excluded so the count is still `cohort.length + 1`
-      // (a replace, not a grow). The same-id `existing` record is threaded
-      // separately into `_buildRecord` for the merge-patch. Knowledge LWW ignores
-      // this argument, so its behavior is unchanged by the wider cohort.
-      return this._admissionCohort(scope, record.envelope.kind, idStem)
-        .onSuccess((cohort) => policy.admit(record, cohort))
+      // The admission cohort (every record in this scope of this kind EXCEPT the target id, so the
+      // post-write count is `cohort.length + 1` on a first write and an update alike) is handed over
+      // unread: a policy that never asks for it — LWW, or anything delegating to it — costs the
+      // write no sibling reads. The same-id `existing` record goes to `_buildRecord` separately.
+      return policy
+        .admit(record, () => this._admissionCohort(scope, record.envelope.kind, idStem))
         .thenOnSuccess((decision) =>
           this._admitWrite(record, body, scope, idStem, hash, policy, existing, decision)
         );
@@ -1163,9 +1184,19 @@ export class FileTreeMemoryStore implements IMemoryStore {
     scope: MemoryScopeKey,
     idStem: string
   ): Result<IMemoryRecord<unknown>> {
+    // The snapshot index keys the body a read of this file will return, so the re-parse.
     return serializeMemoryFile(record.envelope, record.body)
-      .onSuccess((raw) => writeRecordFile(this._root, this._scopes, this._session, scope, idStem, raw))
-      .onSuccess(() => this._index.patch('put', { scope, record }))
+      .onSuccess((raw) =>
+        writeRecordFile(this._root, this._scopes, this._session, scope, idStem, raw)
+          .onSuccess(() => this._index.patch('put', { scope, record }))
+          .onSuccess(() => {
+            const read: unknown = parseMemoryFile(raw, this._registry).orDefault(record).body;
+            const keyed: IKeyedMemoryEntry = keyedMemoryEntry({ scope, envelope: record.envelope }, read);
+            return this._admits(scope, record.envelope.id)
+              ? this._snapshots.put(keyed).onSuccess(() => succeed(true))
+              : this._snapshots.delete({ scope, id: record.envelope.id }).onSuccess(() => succeed(true));
+          })
+      )
       .onSuccess(() => succeed(record));
   }
 
@@ -1227,6 +1258,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
       // derived index could not be pruned.
       return deleteRecordFile(this._root, this._scopes, this._session, scope, idStem)
         .onSuccess(() => this._index.patch('delete', { scope, record: target }))
+        .onSuccess(() => this._snapshots.delete({ scope, id: target.envelope.id }))
         .thenOnSuccess(async () => {
           await this._vectors.removeAll({ scope, id: target.envelope.id });
           return succeed<MemoryId | WriteRefusal>(target.envelope.id);
@@ -1266,9 +1298,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
     // being generic over `IEnvelopeCarrier` exists for. Materializing every
     // version first (as this did) cost N file reads and N body validations to
     // return one record, and made that docstring false.
-    const current: IIndexedMemoryEntry | undefined = selectCurrentVersion(
-      this._index.entries().filter((entry) => entry.scope === scope)
-    );
+    const current: IIndexedMemoryEntry | undefined = selectCurrentVersion(this._entriesInScope(scope));
     if (current === undefined) {
       return succeed(undefined);
     }
@@ -1290,14 +1320,11 @@ export class FileTreeMemoryStore implements IMemoryStore {
     // reads only that entity's versions, never the vault. Bounded by the entity's
     // version count.
     return mapResults(
-      this._index
-        .entries()
-        .filter((entry) => entry.scope === scope)
-        .map((entry) =>
-          this._resolveRequired(entry).onSuccess((r) =>
-            verifyOccupantKind(expectedKind, scope, r.envelope.id, r)
-          )
+      this._entriesInScope(scope).map((entry) =>
+        this._resolveRequired(entry).onSuccess((r) =>
+          verifyOccupantKind(expectedKind, scope, r.envelope.id, r)
         )
+      )
     );
   }
 
@@ -1364,54 +1391,56 @@ export class FileTreeMemoryStore implements IMemoryStore {
       // On the versioned path the admission cohort is the entity's ENTIRE version
       // history (no target id to exclude — the new version does not exist yet),
       // which differs from the flat path's "cohort excluding target id" shape.
-      return policy.admit(record, versions).thenOnSuccess((decision) => {
-        if (decision.decision === 'reject') {
-          const reason: string = `memory put: rejected by policy: ${decision.reason}`;
-          return Promise.resolve(
-            succeed<IPutOutcome | WriteRefusal>(new WriteRefusal({ code: 'rejected' }, reason))
-          );
-        }
-        // No culling on the versioned path — history is retained (invalidate-don't-delete).
-        const now: number = this._clock();
-        // World-truth start of the new version. Each prior current version's
-        // world-truth interval CLOSES at this same instant (not at `now`) so a
-        // backdated/future-dated `valid_at` leaves no gap or overlap on the
-        // valid-time axis.
-        const validAt: number = envelope.temporal?.valid_at ?? now;
-        return this._seqs
-          .next()
-          .onSuccess((seq) =>
-            codec
-              .encodeVersion(entityId, seq)
-              .withErrorFormat((msg) => `memory put '${entityId}': ${msg}`)
-              .onSuccess((versionStem) => succeed({ seq, versionStem }))
-          )
-          .thenOnSuccess(({ seq, versionStem }) =>
-            this._buildVersionedRecord(record, body, current, policy, hash, versionStem, validAt, now, seq)
-              .onSuccess((built) => succeed(this._stampRank(built)))
-              .thenOnSuccess((built) => this._vectors.embedOnWrite(built, scope))
-              .thenOnSuccess(async (embedded) =>
-                (await this._vectors.embedFragmentsOnWrite(embedded.record, scope)).onSuccess(
-                  (withFragments) => succeed({ ...embedded, record: withFragments })
+      return policy
+        .admit(record, () => succeed(versions))
+        .thenOnSuccess((decision) => {
+          if (decision.decision === 'reject') {
+            const reason: string = `memory put: rejected by policy: ${decision.reason}`;
+            return Promise.resolve(
+              succeed<IPutOutcome | WriteRefusal>(new WriteRefusal({ code: 'rejected' }, reason))
+            );
+          }
+          // No culling on the versioned path — history is retained (invalidate-don't-delete).
+          const now: number = this._clock();
+          // World-truth start of the new version. Each prior current version's
+          // world-truth interval CLOSES at this same instant (not at `now`) so a
+          // backdated/future-dated `valid_at` leaves no gap or overlap on the
+          // valid-time axis.
+          const validAt: number = envelope.temporal?.valid_at ?? now;
+          return this._seqs
+            .next()
+            .onSuccess((seq) =>
+              codec
+                .encodeVersion(entityId, seq)
+                .withErrorFormat((msg) => `memory put '${entityId}': ${msg}`)
+                .onSuccess((versionStem) => succeed({ seq, versionStem }))
+            )
+            .thenOnSuccess(({ seq, versionStem }) =>
+              this._buildVersionedRecord(record, body, current, policy, hash, versionStem, validAt, now, seq)
+                .onSuccess((built) => succeed(this._stampRank(built)))
+                .thenOnSuccess((built) => this._vectors.embedOnWrite(built, scope))
+                .thenOnSuccess(async (embedded) =>
+                  (await this._vectors.embedFragmentsOnWrite(embedded.record, scope)).onSuccess(
+                    (withFragments) => succeed({ ...embedded, record: withFragments })
+                  )
                 )
-              )
-              .onSuccess((embedded) =>
-                this._persist(embedded.record, scope, versionStem).onSuccess((persisted) =>
-                  succeed({ persisted, stale: embedded.stale, embed: embedded.embed })
+                .onSuccess((embedded) =>
+                  this._persist(embedded.record, scope, versionStem).onSuccess((persisted) =>
+                    succeed({ persisted, stale: embedded.stale, embed: embedded.embed })
+                  )
                 )
-              )
-              .onSuccess(({ persisted, stale, embed }) =>
-                this._invalidateCurrents(scope, priorCurrents, validAt, now).onSuccess(() =>
-                  succeed({ persisted, stale, embed })
+                .onSuccess(({ persisted, stale, embed }) =>
+                  this._invalidateCurrents(scope, priorCurrents, validAt, now).onSuccess(() =>
+                    succeed({ persisted, stale, embed })
+                  )
                 )
-              )
-              // Post-commit and best-effort, exactly as on the flat path.
-              .thenOnSuccess(async ({ persisted, stale, embed }) => {
-                await this._vectors.pruneStaleVector(stale);
-                return succeed<IPutOutcome | WriteRefusal>({ record: persisted, evicted: [], embed });
-              })
-          );
-      });
+                // Post-commit and best-effort, exactly as on the flat path.
+                .thenOnSuccess(async ({ persisted, stale, embed }) => {
+                  await this._vectors.pruneStaleVector(stale);
+                  return succeed<IPutOutcome | WriteRefusal>({ record: persisted, evicted: [], embed });
+                })
+            );
+        });
     });
   }
 
@@ -1582,6 +1611,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
       }
       return deleteRecordFile(this._root, this._scopes, this._session, scope, id)
         .onSuccess(() => this._index.patch('delete', { scope, record: existing }))
+        .onSuccess(() => this._snapshots.delete({ scope, id }))
         .onSuccess(() => succeed(id));
     });
   }
@@ -1602,11 +1632,8 @@ export class FileTreeMemoryStore implements IMemoryStore {
     // Envelope-only selection; the cohort is per-(scope, kind) and bounded by the
     // cull cap, so materializing it is small by construction.
     return mapResults(
-      this._index
-        .entries()
-        .filter(
-          (entry) => entry.scope === scope && entry.envelope.kind === kind && entry.envelope.id !== idStem
-        )
+      this._entriesInScope(scope)
+        .filter((entry) => entry.envelope.kind === kind && entry.envelope.id !== idStem)
         .map((entry) => this._resolveRequired(entry))
     );
   }
@@ -1624,13 +1651,47 @@ export class FileTreeMemoryStore implements IMemoryStore {
     // The clearest win of the projection: the hash lives on the envelope, so this
     // scans envelopes and reads exactly ONE file — the match — where it used to
     // hold every body in the scope to look at one field.
-    const match: IIndexedMemoryEntry | undefined = this._index
-      .entries()
-      .find(
-        (entry) =>
-          entry.scope === scope && entry.envelope.contentHash === hash && entry.envelope.id !== excludeId
-      );
+    const match: IIndexedMemoryEntry | undefined = this._entriesInScope(scope).find(
+      (entry) => entry.envelope.contentHash === hash && entry.envelope.id !== excludeId
+    );
     return match === undefined ? succeed(undefined) : this._resolveRequired(match);
+  }
+
+  /**
+   * Whether the index admits `(scope, id)` to its `entries()`. The snapshot behind
+   * `openEntrySnapshot` holds exactly those records, as a whole-vault `list` over the index would;
+   * the store's own index admits every record it is patched with, so only an injected one is asked.
+   */
+  private _admits(scope: MemoryScopeKey, id: MemoryId): boolean {
+    return !this._indexInjected || this._entriesInScope(scope).some((entry) => entry.envelope.id === id);
+  }
+
+  /**
+   * The open walk's records the index admits, in the index's `entries()` order — the order a
+   * whole-vault `list` over it would give, so a first match among equal bodies is the same record.
+   * The store's own index admits all of them in walk order.
+   */
+  private _admitted(items: ReadonlyArray<IKeyedMemoryEntry>): ReadonlyArray<IKeyedMemoryEntry> {
+    if (!this._indexInjected) {
+      return items;
+    }
+    const walked: ReadonlyMap<string, IKeyedMemoryEntry> = new Map(
+      items.map((item) => [edgeTargetKey({ scope: item.entry.scope, id: item.entry.envelope.id }), item])
+    );
+    return this._index
+      .entries()
+      .map((entry) => walked.get(edgeTargetKey({ scope: entry.scope, id: entry.envelope.id })))
+      .filter((item): item is IKeyedMemoryEntry => item !== undefined);
+  }
+
+  /**
+   * Every entry in `scope`, from the index's own scope lookup when it has one (the default
+   * `MemoryIndex` does) so a write's selections cost its scope, else by filtering `entries()`.
+   */
+  private _entriesInScope(scope: MemoryScopeKey): ReadonlyArray<IIndexedMemoryEntry> {
+    return (
+      this._index.entriesInScope?.(scope) ?? this._index.entries().filter((entry) => entry.scope === scope)
+    );
   }
 
   private _contentHash(kind: Kind, body: string, links: IMemoryEnvelope['links']): Result<string> {
@@ -1733,11 +1794,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
       if (scopeDir === undefined) {
         return fail(`'${id}': scope '${scope}' not found`);
       }
-      return scopeDir.getChildren().onSuccess((children) => {
-        const targetName: string = `${id}${MEMORY_FILE_EXTENSION}`;
-        const file: FileTree.IFileTreeFileItem | undefined = children.find(
-          (c): c is FileTree.IFileTreeFileItem => c.type === 'file' && c.name === targetName
-        );
+      return findRecordFile(scopeDir, id).onSuccess((file) => {
         /* c8 ignore next 3 - defensive: the file exists for any indexed record */
         if (file === undefined) {
           return fail(`'${id}': file not found`);
@@ -1843,11 +1900,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
       if (scopeDir === undefined) {
         return succeed(undefined);
       }
-      return scopeDir.getChildren().onSuccess((children) => {
-        const targetName: string = `${idStem}${MEMORY_FILE_EXTENSION}`;
-        const file: FileTree.IFileTreeFileItem | undefined = children.find(
-          (c): c is FileTree.IFileTreeFileItem => c.type === 'file' && c.name === targetName
-        );
+      return findRecordFile(scopeDir, idStem).onSuccess((file) => {
         if (file === undefined) {
           return succeed(undefined);
         }
@@ -1890,93 +1943,26 @@ export class FileTreeMemoryStore implements IMemoryStore {
    * site and logged at `warn`; the walk keeps every record that loaded.
    */
   private _initialIndex(onRecordError: MemoryRecordErrorMode): Result<true> {
-    return this._collectEntries(this._root, [], onRecordError).onSuccess((entries) =>
-      this._index.rebuild(entries).onSuccess(() => {
-        for (const entry of entries) {
-          this._seqs.observe(entry.envelope.seq);
-        }
-        return succeed(true);
-      })
-    );
-  }
-
-  /**
-   * Recursively collect every `.md` record under `dir`. A directory's scope is its
-   * path, decoded once — and only when it holds a record file, since an
-   * intermediate directory of an encoded layout need not decode to a scope.
-   */
-  private _collectEntries(
-    dir: FileTree.IFileTreeDirectoryItem,
-    scopeSegments: ReadonlyArray<string>,
-    onRecordError: MemoryRecordErrorMode
-  ): Result<ReadonlyArray<IIndexedMemoryEntry>> {
-    return dir.getChildren().onSuccess((children) => {
-      const dirPath: string = scopeSegments.join('/');
-      let scope: Result<MemoryScopeKey> | undefined;
-      const results: Result<ReadonlyArray<IIndexedMemoryEntry>>[] = children.map((child) => {
-        if (child.type === 'directory') {
-          return this._collectEntries(child, [...scopeSegments, child.name], onRecordError);
-        }
-        if (!child.name.endsWith(MEMORY_FILE_EXTENSION) || scopeSegments.length === 0) {
-          // Skip non-record files and any record-shaped file sitting at the root
-          // (records always live under at least one scope segment).
-          return succeed<ReadonlyArray<IIndexedMemoryEntry>>([]);
-        }
-        scope = scope ?? decodeScopeDir(this._scopes, dirPath);
-        return this._loadRecordFile(dirPath, scope, child, onRecordError);
-      });
-      // `'skip'` mode: keep every record that parsed, drop the ones that failed
-      // in a single pass (each failure is captured on `this._skippedRecords` and
-      // warn-logged at its site in `_loadRecordFile`). `.orDefault([])` covers
-      // the all-invalid-subtree edge where `mapSuccess` returns Failure because
-      // no element succeeded. `'fail'` mode: `mapResults` fails the whole open on
-      // any bad record — byte-identical to the historical load path.
-      if (onRecordError === 'skip') {
-        return succeed<ReadonlyArray<IIndexedMemoryEntry>>(mapSuccess(results).orDefault([]).flat());
+    const context: IOpenWalkContext = {
+      scopes: this._scopes,
+      registry: this._registry,
+      onRecordError,
+      verify: (scope, file, record) => this._verifyLoaded(scope, file, record),
+      skip: (skipped) => {
+        this._skippedRecords.push(skipped);
+        this._warnSwallowed(skipped.error);
       }
-      return mapResults(results).onSuccess((perChild) =>
-        succeed<ReadonlyArray<IIndexedMemoryEntry>>(perChild.flat())
-      );
-    });
-  }
-
-  /**
-   * Load and verify one record file. On failure in `'skip'` mode, records the
-   * structured {@link ISkippedRecord} identity (path + scope + path-tagged
-   * error) and logs the skip at `warn`; the failure is still returned so the
-   * caller's `mapSuccess` drops it from the loaded set. In `'fail'` mode the
-   * failure passes through untouched so the historical error is byte-identical.
-   */
-  private _loadRecordFile(
-    dirPath: string,
-    scope: Result<MemoryScopeKey>,
-    child: FileTree.IFileTreeFileItem,
-    onRecordError: MemoryRecordErrorMode
-  ): Result<ReadonlyArray<IIndexedMemoryEntry>> {
-    // Parse → validate → PROJECT → discard, per file. The body is read and fully
-    // validated (which is what gives `onRecordError` its meaning), then dropped
-    // here rather than carried into the index. Peak body residency across the
-    // whole open is therefore ONE record, not N — which is the resident-memory
-    // moment this whole surface exists to fix, and it is why the projection had
-    // to reach `rebuild` and not just the read methods.
-    return scope
-      .onSuccess((decoded) =>
-        child
-          .getRawContents()
-          .onSuccess((raw) => parseMemoryFile(raw, this._registry))
-          .onSuccess((parsedRecord) => this._verifyLoaded(decoded, child, parsedRecord))
-          .onSuccess((verified) =>
-            succeed<ReadonlyArray<IIndexedMemoryEntry>>([{ scope: decoded, envelope: verified.envelope }])
-          )
-      )
-      .onFailure((message) => {
-        if (onRecordError === 'skip') {
-          const path: string = `${dirPath}/${child.name}`;
-          const error: string = `memory record '${path}': ${message}`;
-          this._skippedRecords.push({ path, scope: scope.orDefault(), error });
-          this._warnSwallowed(error);
-        }
-        return fail(message);
-      });
+    };
+    return collectRecordEntries(this._root, [], context).onSuccess((items) =>
+      this._index
+        .rebuild(items.map((item) => item.entry))
+        .onSuccess(() => this._snapshots.rebuild(this._admitted(items)))
+        .onSuccess(() => {
+          for (const { entry } of items) {
+            this._seqs.observe(entry.envelope.seq);
+          }
+          return succeed(true);
+        })
+    );
   }
 }

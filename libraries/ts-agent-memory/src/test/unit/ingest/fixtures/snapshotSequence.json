@@ -1,0 +1,126 @@
+{
+  "comment": "Plain data so the same sequence can be replayed against another build. Addresses are [scope, id]. A body absent from 'vectors' embeds to 'defaultVector'. 'resolve' is the verdict the resolver returns when its target is among the layer-2 hits; otherwise the resolver answers 'new'.",
+  "vectors": {
+    "apple": [1, 0, 0],
+    "apple tart": [0.99, 0.14, 0],
+    "banana": [0, 1, 0],
+    "banana bread": [0.1, 0.99, 0]
+  },
+  "defaultVector": [0, 0, 1],
+  "items": [
+    {
+      "id": "i1",
+      "candidates": [
+        ["note", "a", "apple"],
+        ["note", "b", "banana"]
+      ],
+      "edges": [
+        [
+          ["knowledge", "a"],
+          ["knowledge", "b"]
+        ]
+      ]
+    },
+    {
+      "id": "i2",
+      "candidates": [
+        ["note", "c", "apple"],
+        ["note", "d", "date"]
+      ],
+      "edges": [
+        [
+          ["knowledge", "d"],
+          ["knowledge", "c"]
+        ],
+        [
+          ["knowledge", "d"],
+          ["knowledge", "a"]
+        ]
+      ]
+    },
+    { "id": "i3", "candidates": [["fact", "f1", "first truth"]] },
+    {
+      "id": "i4",
+      "candidates": [
+        ["fact", "f1", "second truth"],
+        ["fact", "f2", "other"]
+      ]
+    },
+    { "id": "i5", "candidates": [["fact", "f1", "second truth"]] },
+    {
+      "id": "i6",
+      "candidates": [
+        ["ltm", "shared", "turn text"],
+        ["ltm", "other", "turn text"],
+        ["note", "shared", "note text"]
+      ],
+      "edges": [
+        [
+          ["knowledge", "shared"],
+          ["conversations", "other"]
+        ]
+      ]
+    },
+    {
+      "id": "i7",
+      "candidates": [["ltm", "shared", "turn text revised"]],
+      "edges": [
+        [
+          ["conversations", "shared"],
+          ["knowledge", "shared"]
+        ]
+      ]
+    },
+    {
+      "id": "i8",
+      "candidates": [["note", "b", "banana split"]],
+      "edges": [
+        [
+          ["knowledge", "b"],
+          ["knowledge", "d"]
+        ]
+      ]
+    },
+    {
+      "id": "i9",
+      "candidates": [
+        ["note", "x", "ex"],
+        ["note", "y", "why"]
+      ],
+      "edges": [
+        [
+          ["knowledge", "x"],
+          ["knowledge", "y"]
+        ],
+        [
+          ["knowledge", "y"],
+          ["knowledge", "x"]
+        ]
+      ]
+    },
+    {
+      "id": "i10",
+      "candidates": [
+        ["note", "e", "apple"],
+        ["note", "g", "grape"]
+      ],
+      "edges": [
+        [
+          ["knowledge", "g"],
+          ["knowledge", "e"]
+        ]
+      ]
+    },
+    {
+      "id": "i11",
+      "candidates": [["note", "tart", "apple tart"]],
+      "resolve": { "verdict": "merge-into", "target": ["knowledge", "a"] }
+    },
+    {
+      "id": "i12",
+      "candidates": [["note", "bread", "banana bread"]],
+      "resolve": { "verdict": "supersede", "target": ["knowledge", "b"] }
+    },
+    { "id": "i13", "candidates": [["fact", "f1", "first truth"]] }
+  ]
+}

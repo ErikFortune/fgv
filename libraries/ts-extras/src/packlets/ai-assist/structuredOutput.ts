@@ -223,12 +223,75 @@ export function hasOptionalProperties(raw: JsonValue): boolean {
   return Object.values(raw).some(hasOptionalProperties);
 }
 
-/** Whether a wire node's `type` admits `null` — either spelling. @internal */
+/**
+ * Whether a wire node certainly accepts `null`, in either nullable spelling: a `type` array
+ * containing `'null'` (`type: ['string', 'null']`, what `JsonSchema` emits), or an `anyOf` / `oneOf`
+ * with a branch that accepts `null` (`anyOf: [{ type: 'string', enum: [...] }, { type: 'null' }]`,
+ * pydantic's `Optional[T]` and the Anthropic JSON-outputs respelling).
+ *
+ * @remarks
+ * Errs only towards `false`, which leaves a property un-hoisted and so is always safe (see
+ * `hoistNullableOptionals`). Every keyword on the node that can reject `null` is consulted, and a
+ * node is `true` only when none of them does and at least one of `type`, `anyOf`, `oneOf` or `allOf`
+ * states that `null` is accepted:
+ * - `type` must be `'null'` or an array containing it;
+ * - an `enum` must list `null`, and a `const` must be `null`;
+ * - `anyOf` needs one branch that accepts `null`;
+ * - `oneOf` needs exactly one, with every other branch certainly rejecting it — `oneOf` rejects a
+ *   value two branches accept, so two `null`-accepting branches would reject `null`;
+ * - `allOf` needs every branch to accept it.
+ *
+ * Any other keyword that could reject `null` (`not`, `$ref`, `if`) makes the node `false`, since
+ * nothing here can tell what it does.
+ * @internal
+ */
 function admitsNull(node: JsonValue): boolean {
   if (node === null || typeof node !== 'object' || Array.isArray(node)) {
     return false;
   }
-  return Array.isArray(node.type) && node.type.includes('null');
+  if (['not', '$ref', 'if'].some((keyword) => keyword in node)) {
+    return false;
+  }
+  const { type, anyOf, oneOf, allOf } = node;
+  const stated: boolean[] = [];
+  if (type !== undefined) {
+    stated.push(type === 'null' || (Array.isArray(type) && type.includes('null')));
+  }
+  if (anyOf !== undefined) {
+    stated.push(Array.isArray(anyOf) && anyOf.some(admitsNull));
+  }
+  if (oneOf !== undefined) {
+    stated.push(
+      Array.isArray(oneOf) &&
+        oneOf.filter(admitsNull).length === 1 &&
+        oneOf.every((branch) => admitsNull(branch) || _rejectsNull(branch))
+    );
+  }
+  if (allOf !== undefined) {
+    stated.push(Array.isArray(allOf) && allOf.every(admitsNull));
+  }
+  const others: boolean[] = [
+    !('enum' in node) || (Array.isArray(node.enum) && node.enum.includes(null)),
+    !('const' in node) || node.const === null
+  ];
+  return stated.length > 0 && stated.every((ok) => ok) && others.every((ok) => ok);
+}
+
+/**
+ * Whether a wire node certainly rejects `null`: its `type` is stated and excludes `'null'`, its
+ * `enum` omits `null`, or its `const` is something else. Errs towards `false`.
+ */
+function _rejectsNull(node: JsonValue): boolean {
+  if (node === null || typeof node !== 'object' || Array.isArray(node)) {
+    return false;
+  }
+  const { type } = node;
+  return (
+    (typeof type === 'string' && type !== 'null') ||
+    (Array.isArray(type) && !type.includes('null')) ||
+    (Array.isArray(node.enum) && !node.enum.includes(null)) ||
+    ('const' in node && node.const !== null)
+  );
 }
 
 /**
@@ -243,6 +306,15 @@ function admitsNull(node: JsonValue): boolean {
  * Adding it there narrows the permitted replies from *absent-or-null-or-value* to
  * *null-or-value* — a strict subset of what the caller's own schema accepts. No
  * reply that satisfies the emitted schema can fail the supplied one.
+ *
+ * The same holds for the union spelling, `anyOf: [{ ... }, { type: 'null' }]`, which a
+ * schema can reach the wire in (an authored raw schema, or a keyword table whose
+ * `nullableEnum` respells a nullable enum as `anyOf`): the node accepts `null` either way,
+ * and listing the key in `required` changes nothing about the node. What "admits `null`"
+ * means is decided by `admitsNull`, which errs only towards `false` — a node it cannot
+ * prove accepts `null` is left optional, so a wrong answer can only leave a property
+ * un-hoisted, never hoist one the model then has no way to leave empty. The keyword
+ * adaptation runs **before** this, so the node read here is the one actually sent.
  *
  * A property whose node does not admit `null` is left exactly as it was, which is
  * what makes this composable with the existing guard rather than a replacement for

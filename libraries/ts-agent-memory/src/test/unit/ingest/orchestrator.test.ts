@@ -58,7 +58,10 @@ import {
   TemporalVersionedPolicy,
   serializeMemoryFile,
   scanEveryRecord,
-  IDerivedStateCoverage
+  IDerivedStateCoverage,
+  EntrySnapshotIndex,
+  IMemoryEntrySnapshot,
+  keyedMemoryEntry
 } from '../../../index';
 
 // --- kinds --------------------------------------------------------------------
@@ -325,7 +328,7 @@ describe('MemoryIngestOrchestrator', () => {
         expect(r.records).toHaveLength(1);
         const rec = r.records[0];
         expect(rec.disposition).toBe('written');
-        expect(rec.resolution.verdict).toBe('new');
+        expect(rec.resolution?.verdict).toBe('new');
         expect(rec.id).toBe('doc-1');
         expect(rec.record?.envelope.provenance.source).toBe(HOST_INGEST_PROVENANCE_SOURCE);
         expect(rec.record?.envelope.provenance.derivedFrom).toEqual(sourceId);
@@ -482,7 +485,7 @@ describe('MemoryIngestOrchestrator', () => {
       });
       expect(await orch.ingestItem({ id: 'i', content: 'x' })).toSucceedAndSatisfy((r: IIngestItemResult) => {
         expect(r.records[0].disposition).toBe('written');
-        expect(r.records[0].resolution.verdict).toBe('new');
+        expect(r.records[0].resolution?.verdict).toBe('new');
       });
     });
   });
@@ -531,6 +534,9 @@ function mockStore(overrides: Partial<IMemoryStore>): IMemoryStore {
     listEntries:
       overrides.listEntries ??
       ((): Promise<Result<ReadonlyArray<IIndexedMemoryEntry>>> => Promise.resolve(succeed([]))),
+    openEntrySnapshot:
+      overrides.openEntrySnapshot ??
+      ((): Result<IMemoryEntrySnapshot> => EntrySnapshotIndex.create().onSuccess((i) => succeed(i.open()))),
     listScoped:
       overrides.listScoped ??
       ((): Promise<Result<ReadonlyArray<IScopedMemoryRecord>>> => Promise.resolve(succeed([]))),
@@ -575,7 +581,7 @@ describe('MemoryIngestOrchestrator — stage 4 similarity (layer 2)', () => {
     });
     expect(await orch.ingestItem({ id: 'i', content: 'x' })).toSucceedAndSatisfy((r: IIngestItemResult) => {
       expect(r.records[0].disposition).toBe('written');
-      expect(r.records[0].resolution.verdict).toBe('new');
+      expect(r.records[0].resolution?.verdict).toBe('new');
     });
   });
 
@@ -598,7 +604,7 @@ describe('MemoryIngestOrchestrator — stage 4 similarity (layer 2)', () => {
     });
     expect(await orch.ingestItem({ id: 'i', content: 'x' })).toSucceedAndSatisfy((r: IIngestItemResult) => {
       expect(r.records[0].disposition).toBe('written');
-      expect(r.records[0].resolution.verdict).toBe('new');
+      expect(r.records[0].resolution?.verdict).toBe('new');
     });
   });
 
@@ -698,7 +704,7 @@ describe('MemoryIngestOrchestrator — stage 4 similarity (layer 2)', () => {
       extractor: extractor(() => succeed([candidate(noteKind, 'doc-b', 'banana bread')]))
     });
     expect(await orch.ingestItem({ id: 'i', content: 'x' })).toSucceedAndSatisfy((r: IIngestItemResult) => {
-      expect(r.records[0].resolution.verdict).toBe('new');
+      expect(r.records[0].resolution?.verdict).toBe('new');
     });
   });
 
@@ -716,7 +722,7 @@ describe('MemoryIngestOrchestrator — stage 4 similarity (layer 2)', () => {
     // Re-ingesting the SAME entity: its own prior vector is the only over-threshold
     // hit, and it is skipped as the self-hit, so no resolver dispatch occurs.
     expect(await orch.ingestItem({ id: 'i', content: 'x' })).toSucceedAndSatisfy((r: IIngestItemResult) => {
-      expect(r.records[0].resolution.verdict).toBe('new');
+      expect(r.records[0].resolution?.verdict).toBe('new');
       expect(r.records[0].disposition).toBe('written');
     });
   });
@@ -747,7 +753,7 @@ describe('MemoryIngestOrchestrator — stage 4 similarity (layer 2)', () => {
       extractor: extractor(() => succeed([candidate(noteKind, 'doc-b', 'apple tart')]))
     });
     expect(await orch.ingestItem({ id: 'i', content: 'x' })).toSucceedAndSatisfy((r: IIngestItemResult) => {
-      expect(r.records[0].resolution.verdict).toBe('new');
+      expect(r.records[0].resolution?.verdict).toBe('new');
     });
   });
 
@@ -803,7 +809,7 @@ describe('MemoryIngestOrchestrator — stage 4 similarity (layer 2)', () => {
       extractor: extractor(() => succeed([candidate(noteKind, 'doc-b', 'apple tart')]))
     });
     expect(await orch.ingestItem({ id: 'i', content: 'x' })).toSucceedAndSatisfy((r: IIngestItemResult) => {
-      expect(r.records[0].resolution.verdict).toBe('new');
+      expect(r.records[0].resolution?.verdict).toBe('new');
     });
   });
 });
@@ -818,7 +824,7 @@ describe('MemoryIngestOrchestrator — layer-2 wiring gates (exact-only fall-bac
     await putNote(store, 'doc-a', 'apple pie');
     const orch = buildOrchestrator({ store, vectorIndex, embed, extractor: almostSimilar });
     expect(await orch.ingestItem({ id: 'i', content: 'x' })).toSucceedAndSatisfy((r: IIngestItemResult) =>
-      expect(r.records[0].resolution.verdict).toBe('new')
+      expect(r.records[0].resolution?.verdict).toBe('new')
     );
   });
 
@@ -830,7 +836,7 @@ describe('MemoryIngestOrchestrator — layer-2 wiring gates (exact-only fall-bac
       extractor: almostSimilar
     });
     expect(await orch.ingestItem({ id: 'i', content: 'x' })).toSucceedAndSatisfy((r: IIngestItemResult) =>
-      expect(r.records[0].resolution.verdict).toBe('new')
+      expect(r.records[0].resolution?.verdict).toBe('new')
     );
   });
 
@@ -843,7 +849,7 @@ describe('MemoryIngestOrchestrator — layer-2 wiring gates (exact-only fall-bac
       extractor: almostSimilar
     });
     expect(await orch.ingestItem({ id: 'i', content: 'x' })).toSucceedAndSatisfy((r: IIngestItemResult) =>
-      expect(r.records[0].resolution.verdict).toBe('new')
+      expect(r.records[0].resolution?.verdict).toBe('new')
     );
   });
 });
@@ -1134,7 +1140,7 @@ describe('MemoryIngestOrchestrator — contradicts→temporal interlock', () => 
     });
     expect(await o3.ingestItem({ id: 'fact-1', content: 'blue' })).toSucceedAndSatisfy(
       (r: IIngestItemResult) => {
-        expect(r.records[0].resolution.verdict).toBe('new');
+        expect(r.records[0].resolution?.verdict).toBe('new');
         expect(r.records[0].disposition).toBe('written');
       }
     );
@@ -1196,7 +1202,7 @@ describe('MemoryIngestOrchestrator — ingestBatch', () => {
 
 describe('MemoryIngestOrchestrator — store failure paths', () => {
   test('a store snapshot (list) failure aborts the item', async () => {
-    const store = mockStore({ list: () => Promise.resolve(fail('list down')) });
+    const store = mockStore({ openEntrySnapshot: () => fail('list down') });
     const orch = buildOrchestrator({ store });
     expect(await orch.ingestItem({ id: 'doc-1', content: 'x' })).toFailWith(
       /failed to snapshot store.*list down/
@@ -1260,7 +1266,13 @@ describe('MemoryIngestOrchestrator — review-punch-list fixes', () => {
       },
       body: 42
     };
-    const store = mockStore({ list: () => Promise.resolve(succeed([weird])) });
+    // The store's snapshot files the stored body by type, as an open does for a body its converter
+    // turned into a non-string.
+    const index = EntrySnapshotIndex.create().orThrow();
+    index.rebuild([
+      keyedMemoryEntry({ scope: 'knowledge' as MemoryScopeKey, envelope: weird.envelope }, weird.body)
+    ]);
+    const store = mockStore({ openEntrySnapshot: () => succeed(index.open()) });
     const orch = buildOrchestrator({ store });
     expect(await orch.ingestItem({ id: 'doc-1', content: 'hello' })).toFailWith(
       /stored record 'weird' has a non-string body/
@@ -1472,7 +1484,14 @@ describe('MemoryIngestOrchestrator — merge-into is a conditional write', () =>
       expect(r.records[0].disposition).toBe('conflict');
       expect(r.records[0].id).toBe('doc-a');
       expect(r.records[0].record).toBeUndefined();
-      expect(r.records[0].conflict).toEqual({ code: 'conflict', expected: seeded, current: moved });
+      expect(r.records[0].conflict).toEqual({
+        code: 'conflict',
+        cause: 'merge-target-moved',
+        expected: seeded,
+        current: moved
+      });
+      // A store-refused merge still reports the verdict it reached, and `id` is the merge target.
+      expect(r.records[0].resolution).toEqual({ verdict: 'merge-into', target: kt('doc-a') });
     });
     expect(await store.get(noteKind, 'doc-a' as EntityId)).toSucceedAndSatisfy(
       (rec: IMemoryRecord<unknown> | undefined) => expect(rec?.body).toBe('changed meanwhile')

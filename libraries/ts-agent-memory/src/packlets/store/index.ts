@@ -4,6 +4,7 @@
  */
 
 export * from './coverage';
+export * from './entrySnapshot';
 export * from './reconcile';
 export * from './listSelection';
 export * from './memoryStore';
