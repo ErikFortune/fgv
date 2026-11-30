@@ -56,9 +56,10 @@ neighbours the snapshot holds, and conflicts are not retried, so a neighbour tha
 can make candidates similar to it conflict repeatedly. A conflicted candidate is withheld from
 `relate` and not redirected, so an extractor edge naming its address fails the item unless, after
 redirects, that address still resolves to a writable sibling (another candidate at the same address)
-or an existing snapshot record (§3). Ingest therefore does no whole-vault scan: stages 4–5 do work in
+or an existing snapshot record (§3). Ingest therefore does no unconditional whole-vault scan: stages 4–5 do work in
 proportion to the item's candidates, their scopes and the neighbours the vector index returns; the
-cycle guard's walk grows with the chain reachable from the proposed edges, not with the vault; and
+cycle guard's walk grows with the chain reachable from the proposed edges (stored links plus
+proposals already accepted in the pass), which in the worst case is the whole vault; and
 stage 6's puts cost the size of their scope.
 
 ---
@@ -209,8 +210,8 @@ Two deliberate limits:
 the union of every outbound edge already in the snapshot and every edge proposed by this pass. It
 does not enumerate that union: for each proposed edge it walks reachability from the edge's target
 over the snapshot's stored `links` **and the proposals already accepted earlier in this pass**
-(`assertNoCyclesFrom`), so it visits only what is reachable from that target — which can be a long
-stored chain, but never the rest of the vault. `'off'`
+(`assertNoCyclesFrom`), so it visits only what is reachable from that target — which in the worst
+case is the whole vault. `'off'`
 disables the constraint for deployments whose link graphs are legitimately cyclic (e.g. mutual
 associative links).
 

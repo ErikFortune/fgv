@@ -394,7 +394,8 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
 
     // Stage 5: relate over the writable candidates, validate + cycle-guard.
     // A collapsed duplicate and a layer-2 conflict are both left unwritten, so neither is offered
-    // to the relation extractor as an edge source or accepted as an edge target.
+    // to the relation extractor as an edge source, nor accepted as an edge target unless, after
+    // redirects, its address still resolves to a writable sibling or an existing snapshot record.
     const writablePlans: ICandidatePlan[] = plans.filter(
       (plan): plan is ICandidatePlan => plan.kind === 'verdict' && plan.verdict.verdict !== 'duplicate-of'
     );

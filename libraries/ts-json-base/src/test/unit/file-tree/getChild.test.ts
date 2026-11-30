@@ -100,17 +100,21 @@ describe('getChild / getChildItem', () => {
       expect(hal.getChildItem(path.join(at, 'file.md'), 'x')).toFailWith(/ENOTDIR/);
     });
 
-    test('finds a child without listing the directory', () => {
-      const dir = DirectoryItem.create(at, hal).orThrow();
-      const readdir = jest.spyOn(fs, 'readdirSync');
-      expect(dir.getChild('file.md')).toSucceedAndSatisfy((item: FileTreeItem | undefined) =>
-        expect(item?.type).toBe('file')
-      );
-      expect(dir.getChild('sub')).toSucceedAndSatisfy((item: FileTreeItem | undefined) =>
-        expect(item?.type).toBe('directory')
-      );
-      expect(readdir).not.toHaveBeenCalled();
-    });
+    test.each<NodeJS.Platform>(['linux', 'darwin', 'win32'])(
+      'finds a child without listing the directory (%s path)',
+      (platform) => {
+        jest.spyOn(os, 'platform').mockReturnValue(platform);
+        const dir = DirectoryItem.create(at, hal).orThrow();
+        const readdir = jest.spyOn(fs, 'readdirSync');
+        expect(dir.getChild('file.md')).toSucceedAndSatisfy((item: FileTreeItem | undefined) =>
+          expect(item?.type).toBe('file')
+        );
+        expect(dir.getChild('sub')).toSucceedAndSatisfy((item: FileTreeItem | undefined) =>
+          expect(item?.type).toBe('directory')
+        );
+        expect(readdir).not.toHaveBeenCalled();
+      }
+    );
 
     test('is confined like the listing', () => {
       const verified = new FsFileTreeAccessors({ prefix: at, absolutePathPolicy: 'verified' });
@@ -126,7 +130,7 @@ describe('getChild / getChildItem', () => {
     const realLstat: typeof fs.lstatSync = fs.lstatSync;
     const realRealpath: typeof fs.realpathSync.native = fs.realpathSync.native;
 
-    /** The on-disk spelling a case-insensitive volume resolves `p`'s last component to. */
+    /** The on-disk spelling a case-insensitive directory resolves `p`'s last component to. */
     function folded(p: string): string | undefined {
       const wanted = path.basename(p).toLowerCase();
       const match = path.dirname(p) === at ? onDisk.find((n) => n.toLowerCase() === wanted) : undefined;
@@ -139,8 +143,8 @@ describe('getChild / getChildItem', () => {
       fs.mkdirSync(path.join(at, 'Knowledge'));
       fs.writeFileSync(path.join(at, 'plain.md'), 'plain');
       hal = new FsFileTreeAccessors({ prefix: at, mutable: true });
-      // Emulate a case-insensitive volume (default macOS or Windows): a name resolves to the entry
-      // that matches it ignoring case, and the native real path reports the on-disk spelling.
+      // Emulate a case-insensitive directory: a name resolves to the entry that matches it ignoring
+      // case. (No listing inside the mock, so `readdirSync` calls are the code's own.)
       jest.spyOn(fs, 'lstatSync').mockImplementation(((
         p: fs.PathLike,
         options?: { readonly throwIfNoEntry?: boolean }
@@ -148,11 +152,6 @@ describe('getChild / getChildItem', () => {
         const onDiskPath = folded(String(p));
         return realLstat(onDiskPath ?? p, options?.throwIfNoEntry === false ? { throwIfNoEntry: false } : {});
       }) as typeof fs.lstatSync);
-      jest
-        .spyOn(fs.realpathSync, 'native')
-        .mockImplementation(
-          ((p: fs.PathLike) => folded(String(p)) ?? realRealpath(p)) as typeof realRealpath
-        );
     });
 
     afterEach(() => {
@@ -160,34 +159,76 @@ describe('getChild / getChildItem', () => {
       fs.rmSync(at, { recursive: true, force: true });
     });
 
-    test('a name that only matches ignoring case is not a child, and finding that out lists nothing', () => {
-      const dir = DirectoryItem.create(at, hal).orThrow();
-      const readdir = jest.spyOn(fs, 'readdirSync');
-      expect(dir.getChild('note.md')).toSucceedWith(undefined);
-      expect(dir.getChild('knowledge')).toSucceedWith(undefined);
-      expect(readdir).not.toHaveBeenCalled();
-      expect(listed(dir, 'note.md')).toBeUndefined();
-    });
+    describe.each<NodeJS.Platform>(['darwin', 'win32'])(
+      'on %s, where the real path is spelled as on disk',
+      (platform) => {
+        beforeEach(() => {
+          jest.spyOn(os, 'platform').mockReturnValue(platform);
+          jest
+            .spyOn(fs.realpathSync, 'native')
+            .mockImplementation(
+              ((p: fs.PathLike) => folded(String(p)) ?? realRealpath(p)) as typeof realRealpath
+            );
+        });
 
-    test('the name as listed is still found, without listing', () => {
-      const dir = DirectoryItem.create(at, hal).orThrow();
-      const readdir = jest.spyOn(fs, 'readdirSync');
-      const found = onDisk.map((name) => dir.getChild(name).orThrow());
-      expect(readdir).not.toHaveBeenCalled();
-      onDisk.forEach((name, i) => expect(shape(found[i])).toEqual(listed(dir, name)));
-    });
+        test('a name that only matches ignoring case is not a child, and finding that out lists nothing', () => {
+          const dir = DirectoryItem.create(at, hal).orThrow();
+          const readdir = jest.spyOn(fs, 'readdirSync');
+          expect(dir.getChild('note.md')).toSucceedWith(undefined);
+          expect(dir.getChild('knowledge')).toSucceedWith(undefined);
+          expect(readdir).not.toHaveBeenCalled();
+          expect(listed(dir, 'note.md')).toBeUndefined();
+        });
 
-    test('falls back to the listing when the real path cannot be read', () => {
-      jest.spyOn(fs.realpathSync, 'native').mockImplementation(() => {
-        throw new Error('EACCES: permission denied');
+        test('the name as listed is still found, without listing', () => {
+          const dir = DirectoryItem.create(at, hal).orThrow();
+          const readdir = jest.spyOn(fs, 'readdirSync');
+          const found = onDisk.map((name) => dir.getChild(name).orThrow());
+          expect(readdir).not.toHaveBeenCalled();
+          onDisk.forEach((name, i) => expect(shape(found[i])).toEqual(listed(dir, name)));
+        });
+
+        test('falls back to the listing when the real path cannot be read', () => {
+          jest.spyOn(fs.realpathSync, 'native').mockImplementation(() => {
+            throw new Error('EACCES: permission denied');
+          });
+          const dir = DirectoryItem.create(at, hal).orThrow();
+          const readdir = jest.spyOn(fs, 'readdirSync');
+          expect(dir.getChild('note.md')).toSucceedWith(undefined);
+          expect(dir.getChild('NOTE.md')).toSucceedAndSatisfy((item: FileTreeItem | undefined) =>
+            expect(shape(item)).toEqual(listed(dir, 'NOTE.md'))
+          );
+          expect(readdir).toHaveBeenCalled();
+        });
+      }
+    );
+
+    describe('on Linux, in a casefold directory, where the real path keeps the requested spelling', () => {
+      beforeEach(() => {
+        jest.spyOn(os, 'platform').mockReturnValue('linux');
+        // glibc's realpath(3) does not recover a casefold directory's stored spelling.
+        jest
+          .spyOn(fs.realpathSync, 'native')
+          .mockImplementation(((p: fs.PathLike) => String(p)) as typeof realRealpath);
       });
-      const dir = DirectoryItem.create(at, hal).orThrow();
-      const readdir = jest.spyOn(fs, 'readdirSync');
-      expect(dir.getChild('note.md')).toSucceedWith(undefined);
-      expect(dir.getChild('NOTE.md')).toSucceedAndSatisfy((item: FileTreeItem | undefined) =>
-        expect(shape(item)).toEqual(listed(dir, 'NOTE.md'))
-      );
-      expect(readdir).toHaveBeenCalled();
+
+      test('a name that only matches ignoring case is not a child; the folding directory is listed', () => {
+        const dir = DirectoryItem.create(at, hal).orThrow();
+        const readdir = jest.spyOn(fs, 'readdirSync');
+        expect(dir.getChild('note.md')).toSucceedWith(undefined);
+        expect(dir.getChild('knowledge')).toSucceedWith(undefined);
+        expect(readdir).toHaveBeenCalled();
+        expect(listed(dir, 'note.md')).toBeUndefined();
+      });
+
+      test('the name as listed is still found', () => {
+        const dir = DirectoryItem.create(at, hal).orThrow();
+        for (const name of onDisk) {
+          expect(dir.getChild(name)).toSucceedAndSatisfy((item: FileTreeItem | undefined) =>
+            expect(shape(item)).toEqual(listed(dir, name))
+          );
+        }
+      });
     });
   });
 

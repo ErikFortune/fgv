@@ -136,9 +136,10 @@ the O(1) snapshot and per-scope selections; a leaner encoding (e.g. sharing the 
   zip tree, for one — still answers `getChild` by listing; it is O(1) on the filesystem, in-memory,
   `localStorage`, File System Access and HTTP accessors. On a case-insensitive or
   Unicode-normalizing directory `lstat` alone would match an entry the listing spells differently;
-  since round 4 the lookup confirms the spelling from the entry's native real path, whose last
-  component is the on-disk name, so the answer is the listing's at O(1) on every volume —
-  case-insensitive macOS and Windows included. Only an unreadable real path falls back to a listing.
+  since round 5 the lookup confirms the spelling without a listing on macOS and Windows (from the
+  entry's native real path; an unreadable real path falls back to a listing) and in an ordinary Linux
+  directory (a probe of the name's other spellings finds no alias). A Linux directory marked
+  case-folding (ext4 `casefold`) is listed, as `main` listed every directory.
 - No cache, so no staleness: every lookup asks the backend.
 
 ### Ask 3 — don't read a cohort the policy ignores
@@ -350,7 +351,7 @@ something else, the fix was also reverted to watch the test go red.
 | 4 | a released view keeps priors and opening `kinds` | **yes** | test red with the fix disabled (`release()` only stopped tracking) | `release()` clears the view's priors and `kinds` answers live once released, as the TSDoc says |
 | 5 | a neighbour conflict inherits a writable sibling's edges at the same address | **yes** | two candidates at `knowledge/shared`, one conflicting: the conflict's result listed the sibling's `shared → near` edge | The neighbour-conflict result has `edges: []` (it is never an edge source) |
 | 6 | the conflicted-address edge hazard is overstated | yes (doc) | the shared-address test shows such an edge is valid when a writable sibling holds the address | Qualified in the design note, `model.ts` and `_collapseRedirects`: it fails only if, after redirects, it resolves to neither a writable sibling nor an existing snapshot record |
-| 7 | "independent of vault size" overclaims; §4 omits earlier proposals | yes (doc) | the guard walks stored links **and** the proposals accepted earlier in the pass (`assertNoCyclesFrom`'s `added`), and a long stored chain makes that walk long | Wording used everywhere: **"Ingest does no whole-vault scan"** and cycle-guard work **"grows with the chain reachable from the proposed edges (stored links plus proposals already accepted in the pass), not with the vault"**. Applied to the design note (§0 and §4), `CAPABILITIES.md` and the change file |
+| 7 | "independent of vault size" overclaims; §4 omits earlier proposals | yes (doc) | the guard walks stored links **and** the proposals accepted earlier in the pass (`assertNoCyclesFrom`'s `added`), and a long stored chain makes that walk long | Wording used everywhere (corrected in round 5): **"Ingest does no unconditional whole-vault scan"** and cycle-guard work **"grows with the chain reachable from the proposed edges (stored links plus proposals already accepted in the pass), which in the worst case is the whole vault"**. Applied to the design note (§0 and §4), `CAPABILITIES.md` and the change file |
 | 8 | `seq.vectors[body]` reads the prototype | yes (script) | `'constructor'` would resolve to `Object` | own-property check |
 | 9 | resolver bound to the first item with a matching tuple | yes (script) | `f1 'first truth'` occurs in i3 and i13 | bound to the active item, in the script and in the test's mirror of it. **Pinned output unchanged:** the fixed script reproduces `snapshotSequence.main.json` byte for byte on the branch's build on both trees, so `main` was not re-run |
 | 10 | temp dir leaked when setup fails | yes (script) | `mkdtempSync` succeeded before `DirectoryItem.create` | `root()` removes it if setup throws; `main()` cleans up in `finally` |
@@ -445,3 +446,34 @@ Repo-wide, foreground, from the repo root.
 | `rush test` | `/home/user/ingest-gate-test.log` | 0 | 0 | 1 (tracked-symlink notice only) | `SUCCESS: 35 operations` |
 
 Test log is not clobbered: its `wc -c` and its NUL-stripped size are equal (7892 bytes each).
+
+## Review round 5 — casefold directories on Linux, and two overclaims
+
+- **Spelling check by platform (CodeRabbit 4738366048).** On Linux, ext4 can mark a single directory
+  case-folding (`chattr +F`), and glibc's `realpath(3)` does not recover the stored spelling: with
+  only `NOTE.md` present, `lstat('note.md')` succeeds and the real path still ends in `note.md`, so
+  round 4's check accepted it. `_spelledExactly` now chooses by `os.platform()` (read per call, so a
+  test switches it with `jest.spyOn(os, 'platform')` — `process.platform` is non-writable, which
+  `jest.replaceProperty` cannot replace):
+  - **darwin / win32**: the native real path's basename must equal `name`; an unreadable real path
+    falls back to the listing.
+  - **everywhere else**: `lstat` the case-swapped and other normalization forms of `name` (skipping
+    any equal to it). If one is the same `dev`/`ino`, the directory folds and the listing decides;
+    otherwise the lookup stands. An ordinary Linux directory costs one or two `lstat`s and no
+    listing; a casefold directory pays a listing, as `main` did.
+- **Tests, failing first.** The finding's case — Linux path, `realpath` returning the requested
+  spelling, only `NOTE.md` on disk — was **red against `fb48b7a86`** (`note.md` found) and is green
+  now; it also asserts the folding directory is listed. The listed names are still found on that
+  path; the darwin and win32 tests (no listing, plus the throw → listing fallback) run with the
+  platform forced; and an ordinary directory is looked up without `readdirSync` on the linux, darwin
+  and win32 paths. ts-json-base and ts-agent-memory: 100 % on all four metrics, `fixlint`/`lint`
+  clean, no `c8 ignore`.
+- **"Not with the vault" overclaimed.** A chain reachable from the proposed edges can span the
+  vault. The design note (§0, §4), ts-agent-memory `CAPABILITIES.md`, the change file and this file
+  now say ingest does no *unconditional* whole-vault scan, and the cycle guard's work grows with the
+  chain reachable from the proposed edges (stored links plus proposals already accepted in the
+  pass), which in the worst case is the whole vault.
+- **Stage-5 comment.** `orchestrator.ts`'s note that a collapsed duplicate or layer-2 conflict is
+  never accepted as an edge target now carries the same exception as elsewhere: unless, after
+  redirects, its address still resolves to a writable sibling or an existing snapshot record.
+

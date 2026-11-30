@@ -34,6 +34,7 @@ import {
 } from './fileTreeAccessors';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import {
   captureResult,
   Converter,
@@ -65,21 +66,46 @@ function _isWithin(outer: string, inner: string): boolean {
 }
 
 /**
+ * The other spellings a case-insensitive or Unicode-normalizing directory treats as `name`: its
+ * case-swapped form and its NFC and NFD forms, where they differ from `name`.
+ */
+function _spellingVariants(name: string): ReadonlyArray<string> {
+  const swapped = Array.from(name, (c) => (c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase())).join(
+    ''
+  );
+  return [...new Set([swapped, name.normalize('NFC'), name.normalize('NFD')])].filter((v) => v !== name);
+}
+
+/**
  * Whether the entry `lstat` found for `name` in `dir` is listed under exactly that spelling.
  *
  * @remarks
- * A case-insensitive or normalizing directory (default macOS and Windows volumes) resolves a lookup
- * to an entry spelled differently, so finding an entry does not prove the listing holds `name`. The
- * native real path reports each component as it is spelled on disk, so its last component equals
- * `name` exactly when the listing would show `name` — one call, no listing, on every volume. Only
- * that last component is compared: the parents may be symbolic links the real path resolves, while
- * `name` itself is known not to be one. Should the real path be unavailable (the entry deleted
- * meanwhile, a permission refused), the listing decides.
+ * A case-insensitive or normalizing directory resolves a lookup to an entry spelled differently, so
+ * finding an entry does not prove the listing holds `name`.
+ *
+ * - **macOS and Windows** volumes fold spellings by default, and their native real path
+ *   (`realpath(3)`, `GetFinalPathNameByHandle`) reports each component as spelled on disk: the last
+ *   component equals `name` exactly when the listing would show `name`. Only that component is
+ *   compared — the parents may be links the real path resolves; `name` is known not to be one. If
+ *   the real path cannot be read (a racing delete, a refused permission), the listing decides.
+ * - **Elsewhere** directories are case-sensitive unless marked otherwise (an ext4 `casefold`
+ *   directory), and glibc's real path does not recover a folded spelling. So the lookup probes
+ *   `name`'s other spellings: if none is the same entry, the directory distinguishes spellings and
+ *   the lookup found `name` itself; if one is, the directory folds and the listing decides.
  */
-function _spelledExactly(dir: string, name: string): boolean {
-  return captureResult(
-    () => path.basename(fs.realpathSync.native(path.join(dir, name))) === name
-  ).orDefaultWith(() => fs.readdirSync(dir).includes(name));
+function _spelledExactly(dir: string, name: string, found: fs.Stats): boolean {
+  const listed = (): boolean => fs.readdirSync(dir).includes(name);
+  const platform = os.platform();
+  if (platform === 'darwin' || platform === 'win32') {
+    return captureResult(
+      () => path.basename(fs.realpathSync.native(path.join(dir, name))) === name
+    ).orDefaultWith(listed);
+  }
+  const folds = _spellingVariants(name).some((variant) => {
+    const other = fs.lstatSync(path.join(dir, variant), { throwIfNoEntry: false });
+    return other !== undefined && other.dev === found.dev && other.ino === found.ino;
+  });
+  return !folds || listed();
 }
 
 /**
@@ -559,7 +585,7 @@ export class FsFileTreeAccessors<TCT extends string = string>
           fs.statSync(absolutePath);
           return undefined;
         }
-        if (!(stat.isDirectory() || stat.isFile()) || !_spelledExactly(absolutePath, name)) {
+        if (!(stat.isDirectory() || stat.isFile()) || !_spelledExactly(absolutePath, name, stat)) {
           // A special entry, or one found under another spelling: the listing shows neither as `name`.
           return undefined;
         }
