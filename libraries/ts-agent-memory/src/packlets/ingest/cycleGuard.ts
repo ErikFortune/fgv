@@ -57,7 +57,7 @@ export function assertNoCycles(
   const adjacency: Map<string, IEdgeTarget[]> = new Map<string, IEdgeTarget[]>();
   for (const edge of existing) {
     const source: string = edgeTargetKey(edge.source);
-    adjacency.set(source, [...(adjacency.get(source) ?? []), edge.target]);
+    appendTo(adjacency, source, edge.target);
   }
   return assertNoCyclesFrom((node) => adjacency.get(edgeTargetKey(node)) ?? [], proposed);
 }
@@ -92,9 +92,10 @@ export function assertNoCyclesFrom(
     // repeated proposal is one arc. Each is checked BEFORE it is inserted.
     const added: Map<string, IEdgeTarget[]> = new Map<string, IEdgeTarget[]>();
     const seenKeys: Set<string> = new Set<string>();
-    const successors = (node: IEdgeTarget): ReadonlyArray<IEdgeTarget> => [
-      ...existing(node),
-      ...(added.get(edgeTargetKey(node)) ?? [])
+    // A node's successors are its stored links, then the proposed arcs added from it so far.
+    const successors = (node: IEdgeTarget): ReadonlyArray<ReadonlyArray<IEdgeTarget>> => [
+      existing(node),
+      added.get(edgeTargetKey(node)) ?? []
     ];
     for (const keyed of proposedKeyed) {
       const edge: ICycleGuardEdge = keyed.edge;
@@ -118,7 +119,7 @@ export function assertNoCyclesFrom(
       if (!seenKeys.has(keyed.key)) {
         seenKeys.add(keyed.key);
         const source: string = edgeTargetKey(edge.source);
-        added.set(source, [...(added.get(source) ?? []), edge.target]);
+        appendTo(added, source, edge.target);
       }
     }
     return succeed(true);
@@ -136,8 +137,22 @@ function keyEdges(edges: ReadonlyArray<ICycleGuardEdge>): Result<ReadonlyArray<I
   return mapResults(edges.map((edge) => buildCycleKey(edge).onSuccess((key) => succeed({ edge, key }))));
 }
 
-/** DFS reachability: is `to` reachable from `from` over `successors`? */
-function reaches(successors: CycleGuardSuccessors, from: IEdgeTarget, to: IEdgeTarget): boolean {
+/** Append `target` to `source`'s list, starting the list when it has none. */
+function appendTo(lists: Map<string, IEdgeTarget[]>, source: string, target: IEdgeTarget): void {
+  const list: IEdgeTarget[] | undefined = lists.get(source);
+  if (list === undefined) {
+    lists.set(source, [target]);
+  } else {
+    list.push(target);
+  }
+}
+
+/** DFS reachability: is `to` reachable from `from` over the union of `successors`' lists? */
+function reaches(
+  successors: (node: IEdgeTarget) => ReadonlyArray<ReadonlyArray<IEdgeTarget>>,
+  from: IEdgeTarget,
+  to: IEdgeTarget
+): boolean {
   const goal: string = edgeTargetKey(to);
   const visited: Set<string> = new Set<string>();
   const stack: IEdgeTarget[] = [from];
@@ -148,7 +163,13 @@ function reaches(successors: CycleGuardSuccessors, from: IEdgeTarget, to: IEdgeT
     }
     if (!visited.has(key)) {
       visited.add(key);
-      stack.push(...successors(node).filter((next) => !visited.has(edgeTargetKey(next))));
+      for (const list of successors(node)) {
+        for (const next of list) {
+          if (!visited.has(edgeTargetKey(next))) {
+            stack.push(next);
+          }
+        }
+      }
     }
   }
   return false;

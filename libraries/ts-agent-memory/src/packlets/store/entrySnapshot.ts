@@ -104,8 +104,14 @@ interface ISlot {
   readonly bucket: string;
   readonly exactBodyKey: string | undefined;
   readonly bodyType: string;
-  /** Take this record out of each grouping it was filed under. */
-  readonly unfile: ReadonlyArray<() => void>;
+  /**
+   * The group sets this record is filed in — by scope, by kind, and by body key (or among the
+   * unkeyable) — held so removal needs no lookup. A set is dropped from its map only once empty,
+   * i.e. when its last member leaves, so no live slot ever holds a dropped set.
+   */
+  readonly inScope: Set<string>;
+  readonly inKind: Set<string>;
+  readonly inBody: Set<string>;
 }
 
 /**
@@ -270,19 +276,17 @@ export class EntrySnapshotIndex {
   private _add(item: IKeyedMemoryEntry): void {
     const key: string = EntrySnapshotIndex._keyOf(item.entry);
     const bucket: string = bucketOf(item.entry.scope, item.entry.envelope.kind);
-    const unfile: ReadonlyArray<() => void> = [
-      EntrySnapshotIndex._file(this._byScope, item.entry.scope, key),
-      EntrySnapshotIndex._file(this._byKind, item.entry.envelope.kind, key),
-      item.exactBodyKey === undefined
-        ? EntrySnapshotIndex._file(this._unkeyable, bucket, key)
-        : EntrySnapshotIndex._file(this._byBody, bodyBucketOf(bucket, item.exactBodyKey), key)
-    ];
     this._slots.set(key, {
       entry: item.entry,
       bucket,
       exactBodyKey: item.exactBodyKey,
       bodyType: item.bodyType,
-      unfile
+      inScope: EntrySnapshotIndex._file(this._byScope, item.entry.scope, key),
+      inKind: EntrySnapshotIndex._file(this._byKind, item.entry.envelope.kind, key),
+      inBody:
+        item.exactBodyKey === undefined
+          ? EntrySnapshotIndex._file(this._unkeyable, bucket, key)
+          : EntrySnapshotIndex._file(this._byBody, bodyBucketOf(bucket, item.exactBodyKey), key)
     });
   }
 
@@ -292,23 +296,36 @@ export class EntrySnapshotIndex {
       return;
     }
     this._slots.delete(key);
-    slot.unfile.forEach((unfile) => unfile());
+    EntrySnapshotIndex._unfile(this._byScope, slot.entry.scope, slot.inScope, key);
+    EntrySnapshotIndex._unfile(this._byKind, slot.entry.envelope.kind, slot.inKind, key);
+    if (slot.exactBodyKey === undefined) {
+      EntrySnapshotIndex._unfile(this._unkeyable, slot.bucket, slot.inBody, key);
+    } else {
+      EntrySnapshotIndex._unfile(
+        this._byBody,
+        bodyBucketOf(slot.bucket, slot.exactBodyKey),
+        slot.inBody,
+        key
+      );
+    }
   }
 
-  /** File `key` under `group`, returning what takes it out again (dropping a group left empty). */
-  private static _file<K>(map: Map<K, Set<string>>, group: K, key: string): () => void {
+  /** File `key` under `group`, returning the group's set. */
+  private static _file<K>(map: Map<K, Set<string>>, group: K, key: string): Set<string> {
     let members: Set<string> | undefined = map.get(group);
     if (members === undefined) {
       members = new Set<string>();
       map.set(group, members);
     }
     members.add(key);
-    const filed: Set<string> = members;
-    return () => {
-      filed.delete(key);
-      if (filed.size === 0) {
-        map.delete(group);
-      }
-    };
+    return members;
+  }
+
+  /** Take `key` out of `group`'s set, dropping the group once it is empty. */
+  private static _unfile<K>(map: Map<K, Set<string>>, group: K, members: Set<string>, key: string): void {
+    members.delete(key);
+    if (members.size === 0) {
+      map.delete(group);
+    }
   }
 }

@@ -364,6 +364,11 @@ export interface IFileTreeDirectoryItem<TCT extends string = string> {
    * directory, so its cost does not depend on how many siblings `name` has. It is defined by the
    * listing, not by a path lookup: on a filesystem a listing does not show a symbolic link, so neither
    * does this, although `getItem` on the same path would resolve it.
+   *
+   * On a case-insensitive or Unicode-normalizing filesystem the lookup resolves `name` the way the
+   * filesystem does, so it can find an entry whose listed name differs from `name` in case or
+   * normalization form — one a `find` over the listing by exact name would miss. Pass the name as
+   * the listing spells it when that distinction matters.
    * @param name - The child's name, a single path segment.
    * @returns `Success` with the child or `undefined`, or `Failure` when the directory cannot be read.
    */
@@ -651,7 +656,10 @@ export interface IFileTreeAccessors<TCT extends string = string> {
    * @remarks
    * Optional, so existing accessors are unaffected; a caller without it lists the directory instead
    * (as {@link FileTree.DirectoryItem.getChild | DirectoryItem.getChild} does). An implementation must
-   * agree with its own `getChildren` on every name, including the entries a listing hides.
+   * agree with its own `getChildren` on every name, including the entries a listing hides — except
+   * that a filesystem implementation resolves `name` as the filesystem does, so on a case-insensitive
+   * or Unicode-normalizing filesystem it can match an entry whose listed name differs in case or
+   * normalization form.
    * @param dirPath - Path of the directory.
    * @param name - The child's name, a single path segment.
    * @returns `Success` with the child or `undefined`, or `Failure` when `dirPath` cannot be read as

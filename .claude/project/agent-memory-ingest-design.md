@@ -41,9 +41,14 @@ all reason over that single pre-ingest snapshot, indexed by canonical scope-qual
 The snapshot is `IMemoryStore.openEntrySnapshot()`: a copy-on-write view of the store's index, not
 a read of the vault. Opening it is O(1); its lookups (by address, by scope, by exact-body key) touch
 no file and keep answering as of the moment it was opened across every host hook stages 4 and 5
-await. It is released before stage 6, so none of the item's own writes can reach a check, and a
-concurrent writer's cannot either — which is why a `merge-into` still writes under the pre-ingest
-`seq`. Per-item cost is therefore independent of how many records the vault holds.
+await. Writes still happen while it is open — **a host hook (a resolver, an embedder) or a
+concurrent caller** can write the store between two checks — but none of them changes a snapshot
+answer, and the orchestrator's own writes all come in stage 6, after the snapshot is released. That
+is why a `merge-into` still writes under the pre-ingest `seq`, and why layer 2, the one stage that
+reads a body, compares each neighbour's current `seq` with the snapshot's: a neighbour rewritten or
+deleted since makes that candidate a `conflict` rather than a resolver judgement of a body the write
+would not be conditioned on. Per-item cost is therefore independent of how many records the vault
+holds; stage 6's puts cost the size of their scope.
 
 ---
 

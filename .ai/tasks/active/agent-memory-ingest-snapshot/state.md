@@ -42,10 +42,10 @@ None blocking. Decisions below that the orchestrator may want to revisit are mar
   own layer-1 key, `Crc32Normalizer({ kind, body })`, now a shared exported function so the two cannot
   drift. A body is keyed as it will *read back* (the serialized file re-parsed), because the old
   layer-1 hashed bodies read from the vault.
-- Layer-1 for every candidate is computed synchronously against the snapshot at the start of the pass,
-  so a later candidate's layer-1 no longer runs after an earlier candidate's layer-2 awaits. Its
-  results (success or failure) are replayed in the original per-candidate order, so failure order and
-  messages are unchanged.
+- Layer-1 runs per candidate in its original position, against the snapshot. (An earlier plan
+  computed every candidate's layer-1 up front and replayed the results; the snapshot made that
+  unnecessary, because its answers do not move across the awaits between candidates, so it was
+  never built.)
 - Cycle guard: reachability from the proposed edges over snapshot entries' `links` (DFS). The
   array-form `assertNoCycles` stays, built on the new successor-function form.
 
@@ -63,6 +63,29 @@ None blocking. Decisions below that the orchestrator may want to revisit are mar
 - Ask 2 (`9aa7c6812`), Ask 1 (`fb8f9829a`), Ask 3 (`9f695af68`), tests (`7bd412a21`), change files
   and docs (`cd4400ead`).
 - Repo-wide rebuild and test green by the greps; AFTER measured on the gated tree. See `result.md`.
+
+## Review round 1
+
+- P2-1 layer-2: a neighbour whose `seq` differs from the snapshot's, or that is gone, makes the
+  candidate a `'conflict'` (resolution reported as `'new'`, since no verdict was reached; `id` the
+  neighbour; `conflict` = snapshot `seq` vs current or `'absent'`). It is not offered to the
+  relation extractor, so a sibling edge naming it fails validation like any unresolvable target.
+  **[review]** the `'new'` resolution on that arm — the `ResolutionVerdict` union has no "no
+  verdict" member, and adding one would let host resolvers return it.
+- P2-2: main and the branch agree on every item of the extended sequence and on every stored file's
+  hash, on both trees. Fixture produced on `origin/main` at `bdc629ed1`. Nothing to report.
+- P2-3: optional `IMemoryIndex.entriesInScope`, served by `MemoryIndex` from a per-scope map. All
+  three named scans plus `_admissionCohort` use it. An injected index without it keeps the old
+  `entries()` filter, which the index-injection suite pins (a hiding index changes write semantics).
+  The open walk moved to `storeOpenWalk.ts` (store file now ~1 925 lines).
+- P3-1: checked per candidate at plan time, not once at create: a codec's scope depends on the
+  entity id, so a create-time check would need a sample id. Both sides are synchronous, no read.
+- **P3-2 needs a decision (not applied).** `Crc32Normalizer.computeHash({ kind, body })` cannot fail
+  for a string body — probed with a lone surrogate, NUL, a long string, and a symbol `kind`; all
+  succeed. A distinct "hasher failed" path would therefore be an unreachable branch, coverable only
+  with `/* c8 ignore next N - defensive: Crc32Normalizer cannot fail on { string, string } */`.
+  Options: (a) approve that directive and I add the distinct message; (b) keep today's behaviour,
+  where the impossible failure folds into "unkeyable" with `bodyType 'string'`. I have left (b).
 
 ## Stop-and-report items
 

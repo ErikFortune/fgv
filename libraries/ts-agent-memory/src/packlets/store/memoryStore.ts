@@ -131,8 +131,13 @@ export interface IMemoryStore extends IMemoryRecordResolver, IIdentityResolver {
    *
    * @remarks
    * This is what a multi-step reader uses to reason over one pre-write state without reading the
-   * vault — the ingest orchestrator opens one per item. Release it when done. Failure means the
-   * store cannot offer a view at all (a remote or closed store, say); the default store never fails.
+   * vault — the ingest orchestrator opens one per item. Failure means the store cannot offer a view
+   * at all (a remote or closed store, say); the default store never fails.
+   *
+   * **`release()` is mandatory**, in a `finally` or equivalent. Until it is called the store keeps,
+   * for that view, the prior entry of every record written or deleted since it opened — so a view
+   * that is never released grows by one retained entry per distinct record written, for the life of
+   * the store, and every later write pays one more view to update.
    */
   openEntrySnapshot(): Result<IMemoryEntrySnapshot>;
 
