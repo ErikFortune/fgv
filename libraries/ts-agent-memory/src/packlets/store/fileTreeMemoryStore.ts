@@ -44,6 +44,12 @@ import {
 } from '../converters';
 import { VectorMaintenance } from './vectorMaintenance';
 import { IDerivedStateCoverage } from './coverage';
+import {
+  EntrySnapshotIndex,
+  IKeyedMemoryEntry,
+  IMemoryEntrySnapshot,
+  keyedMemoryEntry
+} from './entrySnapshot';
 import { computeCoverage } from './storeCoverage';
 import { codecFor, resolveIdentity, verifyLoadedIdentity, verifyOccupantKind } from './storeIdentity';
 import {
@@ -422,6 +428,8 @@ export class FileTreeMemoryStore implements IMemoryStore {
   private readonly _scopes: IScopeCoding;
   private readonly _clock: () => number;
   private readonly _index: IMemoryIndex;
+  /** Address, scope and exact-body lookups with copy-on-write views, kept in step with `_index`. */
+  private readonly _snapshots: EntrySnapshotIndex;
   private readonly _hasher: Hash.Crc32Normalizer;
   private readonly _observations: ObservationFanout;
   /** Record- and fragment-vector maintenance; every operation is best-effort. */
@@ -452,6 +460,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
     this._scopes = params.scopes;
     this._clock = params.clock;
     this._index = params.index;
+    this._snapshots = EntrySnapshotIndex.create().orThrow();
     this._hasher = new Hash.Crc32Normalizer();
     this._observations = new ObservationFanout(params.observers, params.clock, (m) => this._warnSwallowed(m));
     this._logger = params.logger;
@@ -663,6 +672,11 @@ export class FileTreeMemoryStore implements IMemoryStore {
   /** {@inheritDoc IMemoryStore.listEntries} */
   public async listEntries(): Promise<Result<ReadonlyArray<IIndexedMemoryEntry>>> {
     return succeed(this._index.entries());
+  }
+
+  /** {@inheritDoc IMemoryStore.openEntrySnapshot} */
+  public openEntrySnapshot(): Result<IMemoryEntrySnapshot> {
+    return succeed(this._snapshots.open());
   }
 
   /** {@inheritDoc IMemoryStore.listScoped} */
@@ -1164,9 +1178,18 @@ export class FileTreeMemoryStore implements IMemoryStore {
     scope: MemoryScopeKey,
     idStem: string
   ): Result<IMemoryRecord<unknown>> {
+    // The snapshot index keys the body a read of this file will return, so the re-parse.
     return serializeMemoryFile(record.envelope, record.body)
-      .onSuccess((raw) => writeRecordFile(this._root, this._scopes, this._session, scope, idStem, raw))
-      .onSuccess(() => this._index.patch('put', { scope, record }))
+      .onSuccess((raw) =>
+        writeRecordFile(this._root, this._scopes, this._session, scope, idStem, raw)
+          .onSuccess(() => this._index.patch('put', { scope, record }))
+          .onSuccess(() => {
+            const read: unknown = parseMemoryFile(raw, this._registry)
+              .onSuccess((r) => succeed(r.body))
+              .orDefault();
+            return this._snapshots.put(keyedMemoryEntry({ scope, envelope: record.envelope }, read));
+          })
+      )
       .onSuccess(() => succeed(record));
   }
 
@@ -1228,6 +1251,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
       // derived index could not be pruned.
       return deleteRecordFile(this._root, this._scopes, this._session, scope, idStem)
         .onSuccess(() => this._index.patch('delete', { scope, record: target }))
+        .onSuccess(() => this._snapshots.delete({ scope, id: target.envelope.id }))
         .thenOnSuccess(async () => {
           await this._vectors.removeAll({ scope, id: target.envelope.id });
           return succeed<MemoryId | WriteRefusal>(target.envelope.id);
@@ -1583,6 +1607,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
       }
       return deleteRecordFile(this._root, this._scopes, this._session, scope, id)
         .onSuccess(() => this._index.patch('delete', { scope, record: existing }))
+        .onSuccess(() => this._snapshots.delete({ scope, id }))
         .onSuccess(() => succeed(id));
     });
   }
@@ -1883,13 +1908,16 @@ export class FileTreeMemoryStore implements IMemoryStore {
    * site and logged at `warn`; the walk keeps every record that loaded.
    */
   private _initialIndex(onRecordError: MemoryRecordErrorMode): Result<true> {
-    return this._collectEntries(this._root, [], onRecordError).onSuccess((entries) =>
-      this._index.rebuild(entries).onSuccess(() => {
-        for (const entry of entries) {
-          this._seqs.observe(entry.envelope.seq);
-        }
-        return succeed(true);
-      })
+    return this._collectEntries(this._root, [], onRecordError).onSuccess((items) =>
+      this._index
+        .rebuild(items.map((item) => item.entry))
+        .onSuccess(() => this._snapshots.rebuild(items))
+        .onSuccess(() => {
+          for (const { entry } of items) {
+            this._seqs.observe(entry.envelope.seq);
+          }
+          return succeed(true);
+        })
     );
   }
 
@@ -1902,18 +1930,18 @@ export class FileTreeMemoryStore implements IMemoryStore {
     dir: FileTree.IFileTreeDirectoryItem,
     scopeSegments: ReadonlyArray<string>,
     onRecordError: MemoryRecordErrorMode
-  ): Result<ReadonlyArray<IIndexedMemoryEntry>> {
+  ): Result<ReadonlyArray<IKeyedMemoryEntry>> {
     return dir.getChildren().onSuccess((children) => {
       const dirPath: string = scopeSegments.join('/');
       let scope: Result<MemoryScopeKey> | undefined;
-      const results: Result<ReadonlyArray<IIndexedMemoryEntry>>[] = children.map((child) => {
+      const results: Result<ReadonlyArray<IKeyedMemoryEntry>>[] = children.map((child) => {
         if (child.type === 'directory') {
           return this._collectEntries(child, [...scopeSegments, child.name], onRecordError);
         }
         if (!child.name.endsWith(MEMORY_FILE_EXTENSION) || scopeSegments.length === 0) {
           // Skip non-record files and any record-shaped file sitting at the root
           // (records always live under at least one scope segment).
-          return succeed<ReadonlyArray<IIndexedMemoryEntry>>([]);
+          return succeed<ReadonlyArray<IKeyedMemoryEntry>>([]);
         }
         scope = scope ?? decodeScopeDir(this._scopes, dirPath);
         return this._loadRecordFile(dirPath, scope, child, onRecordError);
@@ -1925,10 +1953,10 @@ export class FileTreeMemoryStore implements IMemoryStore {
       // no element succeeded. `'fail'` mode: `mapResults` fails the whole open on
       // any bad record — byte-identical to the historical load path.
       if (onRecordError === 'skip') {
-        return succeed<ReadonlyArray<IIndexedMemoryEntry>>(mapSuccess(results).orDefault([]).flat());
+        return succeed<ReadonlyArray<IKeyedMemoryEntry>>(mapSuccess(results).orDefault([]).flat());
       }
       return mapResults(results).onSuccess((perChild) =>
-        succeed<ReadonlyArray<IIndexedMemoryEntry>>(perChild.flat())
+        succeed<ReadonlyArray<IKeyedMemoryEntry>>(perChild.flat())
       );
     });
   }
@@ -1945,7 +1973,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
     scope: Result<MemoryScopeKey>,
     child: FileTree.IFileTreeFileItem,
     onRecordError: MemoryRecordErrorMode
-  ): Result<ReadonlyArray<IIndexedMemoryEntry>> {
+  ): Result<ReadonlyArray<IKeyedMemoryEntry>> {
     // Parse → validate → PROJECT → discard, per file. The body is read and fully
     // validated (which is what gives `onRecordError` its meaning), then dropped
     // here rather than carried into the index. Peak body residency across the
@@ -1959,7 +1987,7 @@ export class FileTreeMemoryStore implements IMemoryStore {
           .onSuccess((raw) => parseMemoryFile(raw, this._registry))
           .onSuccess((parsedRecord) => this._verifyLoaded(decoded, child, parsedRecord))
           .onSuccess((verified) =>
-            succeed<ReadonlyArray<IIndexedMemoryEntry>>([{ scope: decoded, envelope: verified.envelope }])
+            succeed([keyedMemoryEntry({ scope: decoded, envelope: verified.envelope }, verified.body)])
           )
       )
       .onFailure((message) => {

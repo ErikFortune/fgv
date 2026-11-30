@@ -18,6 +18,7 @@ import { IIndexedMemoryEntry } from '../index';
 import { IMemoryRecordSource, IScopedMemoryRecord } from '../vector';
 import { MemoryListSelection } from './listSelection';
 import { IDerivedStateCoverage } from './coverage';
+import { IMemoryEntrySnapshot } from './entrySnapshot';
 import { DerivedArtifact, ReconcileReport } from './reconcile';
 import { IMemoryDeleteOptions, IMemoryWriteOptions, MemoryWriteResult } from './writeFailure';
 
@@ -122,6 +123,18 @@ export interface IMemoryStore extends IMemoryRecordResolver, IIdentityResolver {
    * of the store surface.
    */
   listEntries(): Promise<Result<ReadonlyArray<IIndexedMemoryEntry>>>;
+
+  /**
+   * Open a consistent, envelope-only view of the index as it stands now: lookups by address, by
+   * scope, and by exact body, none of which reads a file, all of which answer as of this instant
+   * however many writes land before the view is released.
+   *
+   * @remarks
+   * This is what a multi-step reader uses to reason over one pre-write state without reading the
+   * vault — the ingest orchestrator opens one per item. Release it when done. Failure means the
+   * store cannot offer a view at all (a remote or closed store, say); the default store never fails.
+   */
+  openEntrySnapshot(): Result<IMemoryEntrySnapshot>;
 
   /**
    * List EVERY record in the vault, each paired with its scope-qualified

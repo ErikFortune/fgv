@@ -4,7 +4,8 @@
  */
 
 import { Result, succeed } from '@fgv/ts-utils';
-import { IEdgeTarget, IMemoryRecord } from './envelope';
+import { IEdgeTarget } from './envelope';
+import { IEnvelopeCarrier } from './temporal';
 import { IIdentityCodecResult } from './identityCodec';
 import { EntityId, Kind } from './ids';
 
@@ -68,17 +69,14 @@ export interface IIdentityResolver {
  * It does not capture a resolver that throws: a caller handed a consumer-injected
  * resolver wraps the call in `captureResult`, as `ScoreUnionMergeStrategy` does.
  *
- * @param record - The record to address.
+ * @param record - The record (or index entry — only the envelope is read) to address.
  * @param resolver - Resolves `(kind, entityId)` to the record's storage scope.
  * @returns `Success` with the address, or the resolver's `Failure` (no codec for
  * the kind, or a codec that rejects the entity id) unformatted, for the caller to
  * contextualize.
  * @public
  */
-export function scopedAddressOf(
-  record: IMemoryRecord<unknown>,
-  resolver: IIdentityResolver
-): Result<IEdgeTarget> {
+export function scopedAddressOf(record: IEnvelopeCarrier, resolver: IIdentityResolver): Result<IEdgeTarget> {
   return resolver
     .resolveIdentity(record.envelope.kind, record.envelope.entityId)
     .onSuccess((address) => succeed({ scope: address.scope, id: record.envelope.id }));

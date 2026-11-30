@@ -58,7 +58,10 @@ import {
   TemporalVersionedPolicy,
   serializeMemoryFile,
   scanEveryRecord,
-  IDerivedStateCoverage
+  IDerivedStateCoverage,
+  EntrySnapshotIndex,
+  IMemoryEntrySnapshot,
+  keyedMemoryEntry
 } from '../../../index';
 
 // --- kinds --------------------------------------------------------------------
@@ -531,6 +534,9 @@ function mockStore(overrides: Partial<IMemoryStore>): IMemoryStore {
     listEntries:
       overrides.listEntries ??
       ((): Promise<Result<ReadonlyArray<IIndexedMemoryEntry>>> => Promise.resolve(succeed([]))),
+    openEntrySnapshot:
+      overrides.openEntrySnapshot ??
+      ((): Result<IMemoryEntrySnapshot> => EntrySnapshotIndex.create().onSuccess((i) => succeed(i.open()))),
     listScoped:
       overrides.listScoped ??
       ((): Promise<Result<ReadonlyArray<IScopedMemoryRecord>>> => Promise.resolve(succeed([]))),
@@ -1196,7 +1202,7 @@ describe('MemoryIngestOrchestrator — ingestBatch', () => {
 
 describe('MemoryIngestOrchestrator — store failure paths', () => {
   test('a store snapshot (list) failure aborts the item', async () => {
-    const store = mockStore({ list: () => Promise.resolve(fail('list down')) });
+    const store = mockStore({ openEntrySnapshot: () => fail('list down') });
     const orch = buildOrchestrator({ store });
     expect(await orch.ingestItem({ id: 'doc-1', content: 'x' })).toFailWith(
       /failed to snapshot store.*list down/
@@ -1260,7 +1266,13 @@ describe('MemoryIngestOrchestrator — review-punch-list fixes', () => {
       },
       body: 42
     };
-    const store = mockStore({ list: () => Promise.resolve(succeed([weird])) });
+    // The store's snapshot files the stored body by type, as an open does for a body its converter
+    // turned into a non-string.
+    const index = EntrySnapshotIndex.create().orThrow();
+    index.rebuild([
+      keyedMemoryEntry({ scope: 'knowledge' as MemoryScopeKey, envelope: weird.envelope }, weird.body)
+    ]);
+    const store = mockStore({ openEntrySnapshot: () => succeed(index.open()) });
     const orch = buildOrchestrator({ store });
     expect(await orch.ingestItem({ id: 'doc-1', content: 'hello' })).toFailWith(
       /stored record 'weird' has a non-string body/

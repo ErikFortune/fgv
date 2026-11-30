@@ -28,14 +28,16 @@ import {
 } from '../types';
 import { IBodyConverterRegistry } from '../converters';
 import {
+  IMemoryEntrySnapshot,
   IMemoryStore,
   IMemoryWriteFailure,
   MemoryWriteExpectation,
   MemoryWriteResult,
-  scanEveryRecord
+  exactBodyKey
 } from '../store';
+import { IIndexedMemoryEntry } from '../index';
 import { IVectorIndex, MemoryEmbedder } from '../vector';
-import { ICycleGuardEdge, assertNoCycles } from './cycleGuard';
+import { assertNoCyclesFrom } from './cycleGuard';
 import {
   IEntityResolver,
   IFactExtractor,
@@ -167,12 +169,6 @@ interface ISimilarityWiring {
   readonly embed: MemoryEmbedder;
 }
 
-/** A snapshot record paired with its resolved scope-qualified `(scope, id)` address. */
-interface IScopedRecord {
-  readonly address: IEdgeTarget;
-  readonly record: IMemoryRecord<unknown>;
-}
-
 /** Internal per-candidate plan threaded through the pipeline. */
 interface ICandidatePlan {
   readonly candidate: ICandidateRecord;
@@ -191,11 +187,11 @@ interface ICandidatePlan {
   /** The resolution verdict; carries the target id on its target-bearing arms. */
   readonly verdict: ResolutionVerdict;
   /**
-   * The pre-ingest target record for a `merge-into` write — its existing
+   * The pre-ingest target's envelope for a `merge-into` write — its existing
    * `tags` / `links` / `provenance` are UNIONed with the candidate's at stage 6
    * so a wholesale-replace merge never wipes them.
    */
-  readonly mergeTarget?: IMemoryRecord<unknown>;
+  readonly mergeTarget?: IMemoryEnvelope;
   /**
    * For a `merge-into` write, the `seq` of the target entity's current record in the pre-ingest
    * snapshot (`'absent'` when it has none): the precondition stage 6 writes under, so a concurrent
@@ -291,48 +287,63 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
   /**
    * Stages 3b-6 over the extracted candidates: validate bodies, resolve/dedup
    * (stage 4), relate + cycle guard (stage 5), and load-with-provenance (stage 6).
+   *
+   * @remarks
+   * Stages 4 and 5 reason over the store as it stood before this item, through one
+   * {@link IMemoryEntrySnapshot} opened here: envelope lookups by address, scope and exact
+   * body, none of which reads a file, and all of which keep answering as of this instant
+   * across the host hooks those stages await. Nothing this item writes can change their
+   * answers, because every write is in stage 6, after the snapshot is released; a write
+   * another caller makes meanwhile cannot either. Only layer-2 similarity reads bodies,
+   * and only of the records the vector index offered.
    */
   private async _processCandidates(
     item: IIngestItem,
     candidates: ReadonlyArray<ICandidateRecord>
   ): Promise<Result<IIngestItemResult>> {
-    // Snapshot the store once; stage-4 resolution and the cycle guard reason over
-    // the pre-ingest state.
-    //
-    // DECLARED, not optimized. This reads every body in the vault on EVERY
-    // ingested item, and `scanEveryRecord()` is how the store now makes a caller
-    // say so out loud. Most of what the snapshot is used for downstream — edge
-    // target existence, the cycle guard's link walk, scoped-address keying — is
-    // envelope-only work that `listEntries()` would serve without reading a
-    // single file; only stage-4 layer-1's exact `{ kind, body }` match needs
-    // bodies, and it needs them for candidates rather than for the whole vault.
-    // Converting this is its own stream (`agent-memory-ingest-snapshot`), because
-    // it is on the write path with its own risk surface. Until then the cost is
-    // at least visible and greppable rather than implied.
-    const snapshotResult: Result<ReadonlyArray<IMemoryRecord<unknown>>> = await this._store.list(
-      scanEveryRecord()
-    );
-    if (snapshotResult.isFailure()) {
-      return fail(`ingest '${item.id}': failed to snapshot store: ${snapshotResult.message}`);
+    const opened: Result<IMemoryEntrySnapshot> = this._store.openEntrySnapshot();
+    if (opened.isFailure()) {
+      return fail(`ingest '${item.id}': failed to snapshot store: ${opened.message}`);
     }
-    const snapshot: ReadonlyArray<IMemoryRecord<unknown>> = snapshotResult.value;
-    // Resolve every snapshot record's scope-qualified address ONCE, then index it
-    // by the canonical scoped key. The single `byKey` view drives BOTH the edge
-    // path (validation + cycle guard) AND the verdict/similarity target lookups —
-    // so a filename stem reused across scopes never aliases on any path.
-    const scopedResult: Result<ReadonlyArray<IScopedRecord>> = this._scopeRecords(snapshot);
-    if (scopedResult.isFailure()) {
-      return fail(`ingest '${item.id}': ${scopedResult.message}`);
+    const snapshot: IMemoryEntrySnapshot = opened.value;
+    let planned: Result<{ plans: ReadonlyArray<ICandidatePlan>; edges: ReadonlyArray<ICandidateEdge> }>;
+    try {
+      planned = await this._planAndRelate(item, candidates, snapshot);
+    } finally {
+      snapshot.release();
     }
-    const scoped: ReadonlyArray<IScopedRecord> = scopedResult.value;
-    const byKey: ReadonlyMap<string, IMemoryRecord<unknown>> = new Map<string, IMemoryRecord<unknown>>(
-      scoped.map((s) => [edgeTargetKey(s.address), s.record])
-    );
+    return planned.thenOnSuccess(async ({ plans, edges }) => {
+      // Stage 6: load-with-provenance, in extraction order. `written` carries the seq this pass left
+      // at each entity, so a later merge into an entity an earlier candidate just wrote expects that
+      // write rather than the snapshot's — the pass's own writes are not conflicts.
+      const records: IIngestedRecordResult[] = [];
+      const written: Map<string, number> = new Map<string, number>();
+      for (const plan of plans) {
+        const outcome: Result<IIngestedRecordResult> = await this._loadCandidate(item, plan, edges, written);
+        if (outcome.isFailure()) {
+          return fail(outcome.message);
+        }
+        records.push(outcome.value);
+      }
+      return succeed({ item, records });
+    });
+  }
+
+  /** Stages 3b-5 against the pre-ingest snapshot: plan every candidate, then relate and cycle-guard. */
+  private async _planAndRelate(
+    item: IIngestItem,
+    candidates: ReadonlyArray<ICandidateRecord>,
+    snapshot: IMemoryEntrySnapshot
+  ): Promise<Result<{ plans: ReadonlyArray<ICandidatePlan>; edges: ReadonlyArray<ICandidateEdge> }>> {
+    const scopable: Result<true> = this._requireStoredKindsScopable(snapshot);
+    if (scopable.isFailure()) {
+      return fail(`ingest '${item.id}': ${scopable.message}`);
+    }
 
     // Stage 3b + 4: validate each body and resolve a verdict/plan.
     const plans: ICandidatePlan[] = [];
     for (const candidate of candidates) {
-      const planResult: Result<ICandidatePlan> = await this._planCandidate(item, candidate, snapshot, byKey);
+      const planResult: Result<ICandidatePlan> = await this._planCandidate(item, candidate, snapshot);
       if (planResult.isFailure()) {
         return fail(planResult.message);
       }
@@ -341,39 +352,16 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
 
     // Stage 5: relate over the writable candidates, validate + cycle-guard.
     const writablePlans: ICandidatePlan[] = plans.filter((plan) => plan.verdict.verdict !== 'duplicate-of');
-    const edgesResult: Result<ReadonlyArray<ICandidateEdge>> = await this._relate(
-      item,
-      writablePlans,
-      MemoryIngestOrchestrator._collapseRedirects(plans),
-      scoped,
-      byKey
-    );
-    if (edgesResult.isFailure()) {
-      return fail(edgesResult.message);
-    }
-    const edges: ReadonlyArray<ICandidateEdge> = edgesResult.value;
-
-    // Stage 6: load-with-provenance, in extraction order. `written` carries the seq this pass left
-    // at each entity, so a later merge into an entity an earlier candidate just wrote expects that
-    // write rather than the snapshot's — the pass's own writes are not conflicts.
-    const records: IIngestedRecordResult[] = [];
-    const written: Map<string, number> = new Map<string, number>();
-    for (const plan of plans) {
-      const outcome: Result<IIngestedRecordResult> = await this._loadCandidate(item, plan, edges, written);
-      if (outcome.isFailure()) {
-        return fail(outcome.message);
-      }
-      records.push(outcome.value);
-    }
-    return succeed({ item, records });
+    return (
+      await this._relate(item, writablePlans, MemoryIngestOrchestrator._collapseRedirects(plans), snapshot)
+    ).onSuccess((edges) => succeed({ plans, edges }));
   }
 
   /** Stage 3b + 4 for one candidate: validate body, resolve address, resolve verdict. */
   private async _planCandidate(
     item: IIngestItem,
     candidate: ICandidateRecord,
-    snapshot: ReadonlyArray<IMemoryRecord<unknown>>,
-    byKey: ReadonlyMap<string, IMemoryRecord<unknown>>
+    snapshot: IMemoryEntrySnapshot
   ): Promise<Result<ICandidatePlan>> {
     const kind: Kind = candidate.envelope.kind;
     // Stage 3b: the typed validation boundary — no unchecked host body reaches the store.
@@ -392,28 +380,31 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     }
     const addr: IIdentityCodecResult = addrResult.value;
 
-    return (await this._resolveVerdict(candidate, kind, body, addr, snapshot, byKey)).onSuccess((verdict) =>
-      this._planFromVerdict(item, candidate, addr, verdict, byKey)
+    return (await this._resolveVerdict(candidate, kind, body, addr, snapshot)).onSuccess((verdict) =>
+      this._planFromVerdict(item, candidate, addr, verdict, snapshot)
     );
   }
 
   /**
    * The `seq` a merge into `target` expects: the target's own for a flat kind; for a versioned kind
-   * the entity's current version in the snapshot (`byKey` holds every snapshot record), since the
-   * verdict may name a superseded one.
+   * the entity's current version in the snapshot, since the verdict may name a superseded one. An
+   * entity's versions all live in its one scope (the store's scope invariant), so the target's scope
+   * holds every candidate.
    */
   private static _expectedAt(
-    target: IMemoryRecord<unknown>,
+    target: IIndexedMemoryEntry,
     targetAddr: IIdentityCodecResult,
-    byKey: ReadonlyMap<string, IMemoryRecord<unknown>>
+    snapshot: IMemoryEntrySnapshot
   ): MemoryWriteExpectation {
     if (!targetAddr.isVersioned) {
       return target.envelope.seq;
     }
-    const current: IMemoryRecord<unknown> | undefined = selectCurrentVersion(
-      [...byKey.values()].filter(
-        (r) => r.envelope.kind === target.envelope.kind && r.envelope.entityId === target.envelope.entityId
-      )
+    const current: IIndexedMemoryEntry | undefined = selectCurrentVersion(
+      snapshot
+        .inScope(target.scope)
+        .filter(
+          (e) => e.envelope.kind === target.envelope.kind && e.envelope.entityId === target.envelope.entityId
+        )
     );
     return current?.envelope.seq ?? 'absent';
   }
@@ -432,7 +423,7 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     candidate: ICandidateRecord,
     addr: IIdentityCodecResult,
     verdict: ResolutionVerdict,
-    byKey: ReadonlyMap<string, IMemoryRecord<unknown>>
+    snapshot: IMemoryEntrySnapshot
   ): Result<ICandidatePlan> {
     if (verdict.verdict === 'new') {
       return Convert.memoryId.convert(addr.idStem).onSuccess((refId) =>
@@ -449,7 +440,7 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     // duplicate-of | supersede | merge-into: the target must exist and share the
     // candidate's kind. Lookup is on the canonical scoped key, so a stem reused
     // across scopes binds only the record the verdict actually named.
-    const target: IMemoryRecord<unknown> | undefined = byKey.get(edgeTargetKey(verdict.target));
+    const target: IIndexedMemoryEntry | undefined = snapshot.get(verdict.target);
     if (target === undefined) {
       return fail(
         `ingest '${item.id}': ${verdict.verdict} target '${MemoryIngestOrchestrator._formatTarget(
@@ -468,11 +459,10 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
       // Re-address the write to the target's entity, carrying the target record so
       // stage 6 can UNION its existing tags/links (never overwrite them).
       const targetEntityId: EntityId = target.envelope.entityId;
-      // The merge target is a snapshot record, and `_scopeRecords` already proved
-      // every snapshot record's address resolves before planning runs — so this
-      // re-resolve (needed for the full codec result: scope + idStem + isVersioned)
-      // cannot fail. No error-context wrap is warranted; a failure here would be a
-      // logic contradiction, not a user-facing condition.
+      // The merge target is a stored record of the candidate's own kind, whose codec
+      // just encoded the candidate, so the re-resolve (needed for the full codec
+      // result: scope + idStem + isVersioned) carries the codec's own message if a
+      // codec refuses the stored entity id.
       return this._resolveAddress(targetEntityId, target.envelope.kind).onSuccess((targetAddr) =>
         Convert.memoryId.convert(targetAddr.idStem).onSuccess((refId) =>
           succeed({
@@ -482,8 +472,8 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
             refId,
             refTarget: { scope: targetAddr.scope, id: refId },
             verdict,
-            mergeTarget: target,
-            mergeExpected: MemoryIngestOrchestrator._expectedAt(target, targetAddr, byKey)
+            mergeTarget: target.envelope,
+            mergeExpected: MemoryIngestOrchestrator._expectedAt(target, targetAddr, snapshot)
           })
         )
       );
@@ -515,8 +505,7 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     kind: Kind,
     body: string,
     addr: IIdentityCodecResult,
-    snapshot: ReadonlyArray<IMemoryRecord<unknown>>,
-    byKey: ReadonlyMap<string, IMemoryRecord<unknown>>
+    snapshot: IMemoryEntrySnapshot
   ): Promise<Result<ResolutionVerdict>> {
     return this._findExactMatch(kind, body, addr, snapshot).thenOnSuccess(async (matchId) => {
       if (matchId !== undefined) {
@@ -529,7 +518,7 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
         // No layer-2: exact-only fall-back (the deterministic-identity host path).
         return succeed({ verdict: 'new' });
       }
-      return this._resolveViaSimilarity(candidate, addr, body, layer2, byKey);
+      return this._resolveViaSimilarity(candidate, addr, body, layer2, snapshot);
     });
   }
 
@@ -539,10 +528,10 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     addr: IIdentityCodecResult,
     body: string,
     wiring: ISimilarityWiring,
-    byKey: ReadonlyMap<string, IMemoryRecord<unknown>>
+    snapshot: IMemoryEntrySnapshot
   ): Promise<Result<ResolutionVerdict>> {
     return MemoryIngestOrchestrator._provisionalRecord(candidate, addr.idStem, body).thenOnSuccess(
-      (provisional) => this._resolveViaSimilarityEmbedded(candidate, addr, wiring, byKey, provisional)
+      (provisional) => this._resolveViaSimilarityEmbedded(candidate, addr, wiring, snapshot, provisional)
     );
   }
 
@@ -551,7 +540,7 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     candidate: ICandidateRecord,
     addr: IIdentityCodecResult,
     wiring: ISimilarityWiring,
-    byKey: ReadonlyMap<string, IMemoryRecord<unknown>>,
+    snapshot: IMemoryEntrySnapshot,
     provisional: IMemoryRecord<unknown>
   ): Promise<Result<ResolutionVerdict>> {
     const embedded: Result<Float32Array | undefined> = await this._capture(
@@ -591,9 +580,24 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
       if (hit.score < this._similarityThreshold || isSelf) {
         continue;
       }
-      const record: IMemoryRecord<unknown> | undefined = byKey.get(edgeTargetKey(hit.target));
-      if (record !== undefined) {
-        similar.push({ target: hit.target, record, score: hit.score });
+      const entry: IIndexedMemoryEntry | undefined = snapshot.get(hit.target);
+      if (entry === undefined) {
+        continue;
+      }
+      // The one place stage 4 reads a body: the resolver is handed whole records.
+      const read: Result<IMemoryRecord<unknown> | undefined> = this._store.resolveRecord(
+        entry.scope,
+        entry.envelope.id
+      );
+      if (read.isFailure()) {
+        return fail(
+          `ingest '${
+            candidate.envelope.entityId
+          }': similarity candidate '${MemoryIngestOrchestrator._formatTarget(hit.target)}': ${read.message}`
+        );
+      }
+      if (read.value !== undefined) {
+        similar.push({ target: hit.target, record: read.value, score: hit.score });
       }
     }
     if (similar.length === 0) {
@@ -624,6 +628,11 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
    *   another, which is what the declaration has always meant on the direct-put
    *   path and now means here too.
    *
+   * The snapshot answers with only the records of the scope and kind whose body has the
+   * candidate's {@link exactBodyKey} — and every one whose body has none — so no body is read,
+   * however large the scope. A stored body that is not a string fails the pass loudly, as a
+   * store-integrity fault, whenever it falls in the cohort.
+   *
    * The same-id collapse itself remains the store's job — this layer only decides
    * whether a cross-id body collision is eligible to be a `duplicate-of` at all.
    */
@@ -631,58 +640,38 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     kind: Kind,
     body: string,
     addr: IIdentityCodecResult,
-    snapshot: ReadonlyArray<IMemoryRecord<unknown>>
+    snapshot: IMemoryEntrySnapshot
   ): Result<MemoryId | undefined> {
     const dedupScope: DedupScope = this._store.dedupScopeFor(kind);
-    // Same-kind, same-scope, LIVE (non-temporal or current) records are the exact
+    // LIVE (non-temporal or current) records at the candidate's scope are the exact
     // cohort, narrowed to the candidate's own entity address under `'entity'`
     // granularity. `_resolveAddress(...).orDefault()` collapses an unresolved
-    // codec to `undefined` — a non-matching address — with no explicit failure
-    // branch, exactly as the scope-only filter did before.
-    const cohort: ReadonlyArray<IMemoryRecord<unknown>> = snapshot.filter((record) => {
-      if (record.envelope.kind !== kind || (isTemporalRecord(record) && !isVersionCurrent(record))) {
+    // codec to `undefined` — a non-matching address — with no explicit failure branch.
+    const inCohort = (entry: IIndexedMemoryEntry): boolean => {
+      if (isTemporalRecord(entry) && !isVersionCurrent(entry)) {
         return false;
       }
       const recordAddr: IIdentityCodecResult | undefined = this._resolveAddress(
-        record.envelope.entityId,
-        record.envelope.kind
+        entry.envelope.entityId,
+        entry.envelope.kind
       ).orDefault();
       if (recordAddr === undefined || recordAddr.scope !== addr.scope) {
         return false;
       }
       return dedupScope === 'content' || recordAddr.idStem === addr.idStem;
-    });
-    return this._exactKey(kind, body).onSuccess((key) =>
-      mapResults(
-        cohort.map((record) =>
-          MemoryIngestOrchestrator._recordBodyString(record).onSuccess((recordBody) =>
-            this._exactKey(record.envelope.kind, recordBody).onSuccess((recordKey) =>
-              succeed({ id: record.envelope.id, key: recordKey })
+    };
+    return exactBodyKey(kind, body).onSuccess((key) => {
+      const cohort = snapshot.exactBody(addr.scope, kind, key);
+      return mapResults(
+        cohort.unkeyable
+          .filter((u) => inCohort(u.entry))
+          .map((u) =>
+            fail<true>(
+              `ingest: stored record '${u.entry.envelope.id}' has a non-string body (got ${u.bodyType})`
             )
           )
-        )
-      ).onSuccess((keyed) => succeed(keyed.find((entry) => entry.key === key)?.id))
-    );
-  }
-
-  /**
-   * The body of a persisted record, required to be a string (the store persists
-   * only string bodies). Fails loudly rather than blind-casting an `unknown` body
-   * into the exact-dedup hash — a non-string existing body is a store-integrity
-   * fault, surfaced with context, not a silent miscompute.
-   */
-  private static _recordBodyString(record: IMemoryRecord<unknown>): Result<string> {
-    if (typeof record.body !== 'string') {
-      return fail(
-        `ingest: stored record '${record.envelope.id}' has a non-string body (got ${typeof record.body})`
-      );
-    }
-    return succeed(record.body);
-  }
-
-  /** The stage-4 exact-dedup key over `{ kind, body }` (design note §1). */
-  private _exactKey(kind: Kind, body: string): Result<string> {
-    return this._hasher.computeHash({ kind, body });
+      ).onSuccess(() => succeed(cohort.matches.find(inCohort)?.envelope.id));
+    });
   }
 
   /** Stage 5 — relate (host), redirect collapsed targets, validate edges, and run the write-time cycle guard. */
@@ -690,8 +679,7 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     item: IIngestItem,
     writablePlans: ReadonlyArray<ICandidatePlan>,
     redirects: ReadonlyMap<string, IEdgeTarget>,
-    scoped: ReadonlyArray<IScopedRecord>,
-    byKey: ReadonlyMap<string, IMemoryRecord<unknown>>
+    snapshot: IMemoryEntrySnapshot
   ): Promise<Result<ReadonlyArray<ICandidateEdge>>> {
     const relationCandidates: IRelationCandidate[] = writablePlans.map((plan) => ({
       candidate: plan.candidate,
@@ -711,19 +699,21 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
       proposed.value,
       redirects
     );
-    // refIds and the existing-record view (`byKey`, shared with the verdict path)
-    // both key on the canonical scoped address, so a stem reused across scopes
+    // refIds and the existing-record view (the snapshot, shared with the verdict
+    // path) both key on the canonical scoped address, so a stem reused across scopes
     // never aliases.
     const refIds: ReadonlySet<string> = new Set<string>(
       writablePlans.map((plan) => edgeTargetKey(plan.refTarget))
     );
-    const validation: Result<true> = this._validateEdges(item, edges, refIds, byKey);
+    const validation: Result<true> = this._validateEdges(item, edges, refIds, snapshot);
     if (validation.isFailure()) {
       return fail(validation.message);
     }
     if (this._cycleGuard === 'reject') {
-      const guard: Result<true> = assertNoCycles(
-        MemoryIngestOrchestrator._existingEdges(scoped),
+      // Reachability over the snapshot's own links, from the proposed edges only: the
+      // walk visits what those edges can reach, never every stored edge.
+      const guard: Result<true> = assertNoCyclesFrom(
+        (node) => snapshot.get(node)?.envelope.links.map((link) => link.target) ?? [],
         edges.map((e) => ({ source: e.source, target: e.edge.target, type: e.edge.type }))
       );
       if (guard.isFailure()) {
@@ -801,7 +791,7 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     item: IIngestItem,
     edges: ReadonlyArray<ICandidateEdge>,
     refIds: ReadonlySet<string>,
-    byKey: ReadonlyMap<string, IMemoryRecord<unknown>>
+    snapshot: IMemoryEntrySnapshot
   ): Result<true> {
     return mapResults(
       edges.map((edge) => {
@@ -813,7 +803,7 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
           );
         }
         const targetKey: string = edgeTargetKey(edge.edge.target);
-        if (!refIds.has(targetKey) && byKey.get(targetKey) === undefined) {
+        if (!refIds.has(targetKey) && snapshot.get(edge.edge.target) === undefined) {
           return fail(
             `ingest '${item.id}': edge target '${MemoryIngestOrchestrator._formatTarget(
               edge.edge.target
@@ -915,10 +905,10 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     // the persisted envelope must already carry the UNION of the target's existing
     // tags/links/provenance and the candidate's — otherwise the merge silently
     // wipes the target's prior links/tags.
-    const target: IMemoryRecord<unknown> | undefined = plan.mergeTarget;
-    const priorLinks: ReadonlyArray<IEdge> = target !== undefined ? target.envelope.links : [];
-    const priorTags: ReadonlyArray<Tag> = target !== undefined ? target.envelope.tags : [];
-    const priorProvenance: IProvenance = target !== undefined ? target.envelope.provenance : { source: '' };
+    const target: IMemoryEnvelope | undefined = plan.mergeTarget;
+    const priorLinks: ReadonlyArray<IEdge> = target !== undefined ? target.links : [];
+    const priorTags: ReadonlyArray<Tag> = target !== undefined ? target.tags : [];
+    const priorProvenance: IProvenance = target !== undefined ? target.provenance : { source: '' };
     return Convert.memoryId.convert(plan.writeAddress.idStem).onSuccess((id) =>
       // Dedup the combined links by canonical edge key: the target's prior links, the
       // candidate's own links, and the stage-5 edges (two candidates that resolve
@@ -1002,38 +992,27 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
   }
 
   /**
-   * Every existing outbound edge in the snapshot, as cycle-guard edges. The
-   * source is the record's own scope-qualified address (already resolved by
-   * {@link MemoryIngestOrchestrator._scopeRecords}); the target is the edge's
-   * own scoped target. Both ends are scoped so the guard never conflates a stem
-   * shared across scopes into one graph node.
+   * Fail loudly if the store holds a kind this orchestrator has no codec for: the edge and dedup
+   * paths cannot place such a record, and a missing codec for a stored kind is a real
+   * misconfiguration, not something to paper over.
+   *
+   * @remarks
+   * A per-kind check, so it costs the number of stored kinds rather than records. Only on failure
+   * does it walk every stored record, to name each one it cannot scope.
    */
-  private static _existingEdges(scoped: ReadonlyArray<IScopedRecord>): ReadonlyArray<ICycleGuardEdge> {
-    const edges: ICycleGuardEdge[] = [];
-    for (const s of scoped) {
-      for (const edge of s.record.envelope.links) {
-        edges.push({ source: s.address, target: edge.target, type: edge.type });
-      }
+  private _requireStoredKindsScopable(snapshot: IMemoryEntrySnapshot): Result<true> {
+    if (snapshot.kinds.every((kind) => (this._codecs.get(kind) ?? this._defaultCodec) !== undefined)) {
+      return succeed(true);
     }
-    return edges;
-  }
-
-  /**
-   * Resolve every snapshot record's scope-qualified `(scope, id)` address via its
-   * registered codec. Fails loudly if a record's kind has no resolvable codec —
-   * the edge path cannot place an un-scopeable record in the graph, and a missing
-   * codec for a stored kind is a real misconfiguration, not something to paper over.
-   */
-  private _scopeRecords(
-    records: ReadonlyArray<IMemoryRecord<unknown>>
-  ): Result<ReadonlyArray<IScopedRecord>> {
     return mapResults(
-      records.map((record) =>
-        scopedAddressOf(record, this._identityResolver)
-          .withErrorFormat((msg) => `cannot resolve scope for stored record '${record.envelope.id}': ${msg}`)
-          .onSuccess((address) => succeed({ address, record }))
-      )
-    );
+      snapshot
+        .entries()
+        .map((entry) =>
+          scopedAddressOf(entry, this._identityResolver).withErrorFormat(
+            (msg) => `cannot resolve scope for stored record '${entry.envelope.id}': ${msg}`
+          )
+        )
+    ).onSuccess(() => succeed(true));
   }
 
   /** Human-readable `scope/id` rendering of a scoped target for edge-validation diagnostics. */
