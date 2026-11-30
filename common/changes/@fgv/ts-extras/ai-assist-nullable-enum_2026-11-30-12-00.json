@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@fgv/ts-extras",
+      "comment": "ai-assist: a nullable JsonSchema enum is sent to Anthropic JSON outputs as the equivalent anyOf of its typed members and null, which that wire accepts, and the OpenAI strict hoist (adaptOptionalToNullable) now recognises an anyOf/oneOf null branch as nullable.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@fgv/ts-extras"
+}
