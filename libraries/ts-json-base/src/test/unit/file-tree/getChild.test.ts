@@ -64,6 +64,7 @@ describe('getChild / getChildItem', () => {
     });
 
     afterEach(() => {
+      jest.restoreAllMocks();
       fs.rmSync(at, { recursive: true, force: true });
     });
 
@@ -99,6 +100,18 @@ describe('getChild / getChildItem', () => {
       expect(hal.getChildItem(path.join(at, 'file.md'), 'x')).toFailWith(/ENOTDIR/);
     });
 
+    test('finds a child without listing the directory', () => {
+      const dir = DirectoryItem.create(at, hal).orThrow();
+      const readdir = jest.spyOn(fs, 'readdirSync');
+      expect(dir.getChild('file.md')).toSucceedAndSatisfy((item: FileTreeItem | undefined) =>
+        expect(item?.type).toBe('file')
+      );
+      expect(dir.getChild('sub')).toSucceedAndSatisfy((item: FileTreeItem | undefined) =>
+        expect(item?.type).toBe('directory')
+      );
+      expect(readdir).not.toHaveBeenCalled();
+    });
+
     test('is confined like the listing', () => {
       const verified = new FsFileTreeAccessors({ prefix: at, absolutePathPolicy: 'verified' });
       expect(verified.getChildren(path.join(at, '..'))).toFailWith(/outside the tree prefix/);
@@ -109,34 +122,37 @@ describe('getChild / getChildItem', () => {
   describe('filesystem that resolves names case-insensitively', () => {
     let at: string;
     let hal: FsFileTreeAccessors;
+    const onDisk: ReadonlyArray<string> = ['NOTE.md', 'Knowledge', 'plain.md'];
     const realLstat: typeof fs.lstatSync = fs.lstatSync;
+    const realRealpath: typeof fs.realpathSync.native = fs.realpathSync.native;
+
+    /** The on-disk spelling a case-insensitive volume resolves `p`'s last component to. */
+    function folded(p: string): string | undefined {
+      const wanted = path.basename(p).toLowerCase();
+      const match = path.dirname(p) === at ? onDisk.find((n) => n.toLowerCase() === wanted) : undefined;
+      return match === undefined ? undefined : path.join(at, match);
+    }
 
     beforeEach(() => {
-      at = fs.mkdtempSync(path.join(os.tmpdir(), 'fgv-getchild-ci-'));
+      at = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fgv-getchild-ci-')));
       fs.writeFileSync(path.join(at, 'NOTE.md'), 'upper');
       fs.mkdirSync(path.join(at, 'Knowledge'));
       fs.writeFileSync(path.join(at, 'plain.md'), 'plain');
       hal = new FsFileTreeAccessors({ prefix: at, mutable: true });
-      // Emulate a case-insensitive directory (as on default macOS or Windows volumes): a name that is
-      // absent as spelled resolves to the entry that matches it ignoring case.
+      // Emulate a case-insensitive volume (default macOS or Windows): a name resolves to the entry
+      // that matches it ignoring case, and the native real path reports the on-disk spelling.
       jest.spyOn(fs, 'lstatSync').mockImplementation(((
         p: fs.PathLike,
         options?: { readonly throwIfNoEntry?: boolean }
       ) => {
-        const exact = realLstat(p, { throwIfNoEntry: false });
-        if (exact !== undefined) {
-          return exact;
-        }
-        const dir = path.dirname(String(p));
-        const wanted = path.basename(String(p)).toLowerCase();
-        const match = fs.existsSync(dir)
-          ? fs.readdirSync(dir).find((n) => n.toLowerCase() === wanted)
-          : undefined;
-        if (match !== undefined) {
-          return realLstat(path.join(dir, match));
-        }
-        return options?.throwIfNoEntry === false ? undefined : realLstat(p);
+        const onDiskPath = folded(String(p));
+        return realLstat(onDiskPath ?? p, options?.throwIfNoEntry === false ? { throwIfNoEntry: false } : {});
       }) as typeof fs.lstatSync);
+      jest
+        .spyOn(fs.realpathSync, 'native')
+        .mockImplementation(
+          ((p: fs.PathLike) => folded(String(p)) ?? realRealpath(p)) as typeof realRealpath
+        );
     });
 
     afterEach(() => {
@@ -144,20 +160,34 @@ describe('getChild / getChildItem', () => {
       fs.rmSync(at, { recursive: true, force: true });
     });
 
-    test('a name that only matches ignoring case is not a child, as the listing would not show it', () => {
+    test('a name that only matches ignoring case is not a child, and finding that out lists nothing', () => {
       const dir = DirectoryItem.create(at, hal).orThrow();
+      const readdir = jest.spyOn(fs, 'readdirSync');
       expect(dir.getChild('note.md')).toSucceedWith(undefined);
       expect(dir.getChild('knowledge')).toSucceedWith(undefined);
+      expect(readdir).not.toHaveBeenCalled();
       expect(listed(dir, 'note.md')).toBeUndefined();
     });
 
-    test('the name as listed is still found', () => {
+    test('the name as listed is still found, without listing', () => {
       const dir = DirectoryItem.create(at, hal).orThrow();
-      for (const name of ['NOTE.md', 'Knowledge', 'plain.md']) {
-        expect(dir.getChild(name)).toSucceedAndSatisfy((item: FileTreeItem | undefined) =>
-          expect(shape(item)).toEqual(listed(dir, name))
-        );
-      }
+      const readdir = jest.spyOn(fs, 'readdirSync');
+      const found = onDisk.map((name) => dir.getChild(name).orThrow());
+      expect(readdir).not.toHaveBeenCalled();
+      onDisk.forEach((name, i) => expect(shape(found[i])).toEqual(listed(dir, name)));
+    });
+
+    test('falls back to the listing when the real path cannot be read', () => {
+      jest.spyOn(fs.realpathSync, 'native').mockImplementation(() => {
+        throw new Error('EACCES: permission denied');
+      });
+      const dir = DirectoryItem.create(at, hal).orThrow();
+      const readdir = jest.spyOn(fs, 'readdirSync');
+      expect(dir.getChild('note.md')).toSucceedWith(undefined);
+      expect(dir.getChild('NOTE.md')).toSucceedAndSatisfy((item: FileTreeItem | undefined) =>
+        expect(shape(item)).toEqual(listed(dir, 'NOTE.md'))
+      );
+      expect(readdir).toHaveBeenCalled();
     });
   });
 

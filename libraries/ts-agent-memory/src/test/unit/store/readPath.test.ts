@@ -402,7 +402,18 @@ describe('store write path — selections by scope, not by vault', () => {
 
 describe('record read path (fs) — a directory that resolves names case-insensitively', () => {
   const realLstat: typeof fs.lstatSync = fs.lstatSync;
+  const realRealpath: typeof fs.realpathSync.native = fs.realpathSync.native;
   let root: ICountedRoot;
+
+  /** The on-disk spelling a case-insensitive volume resolves `p`'s last component to. */
+  function folded(p: string): string | undefined {
+    const parent = path.dirname(p);
+    const wanted = path.basename(p).toLowerCase();
+    const match = fs.existsSync(parent)
+      ? fs.readdirSync(parent).find((n) => n.toLowerCase() === wanted)
+      : undefined;
+    return match === undefined ? undefined : path.join(parent, match);
+  }
 
   beforeEach(async () => {
     root = countedRoot('fs');
@@ -413,7 +424,7 @@ describe('record read path (fs) — a directory that resolves names case-insensi
     const dir: string = path.join(root.diskPath as string, 'knowledge');
     fs.renameSync(path.join(dir, 'note.md'), path.join(dir, 'NOTE.md'));
     // Emulate a case-insensitive volume: an absent spelling resolves to the entry matching it
-    // ignoring case.
+    // ignoring case, and the native real path reports the on-disk spelling.
     jest.spyOn(fs, 'lstatSync').mockImplementation(((
       p: fs.PathLike,
       options?: { readonly throwIfNoEntry?: boolean }
@@ -422,16 +433,15 @@ describe('record read path (fs) — a directory that resolves names case-insensi
       if (exact !== undefined) {
         return exact;
       }
-      const parent = path.dirname(String(p));
-      const wanted = path.basename(String(p)).toLowerCase();
-      const match = fs.existsSync(parent)
-        ? fs.readdirSync(parent).find((n) => n.toLowerCase() === wanted)
-        : undefined;
+      const match = folded(String(p));
       if (match !== undefined) {
-        return realLstat(path.join(parent, match));
+        return realLstat(match);
       }
       return options?.throwIfNoEntry === false ? undefined : realLstat(p);
     }) as typeof fs.lstatSync);
+    jest
+      .spyOn(fs.realpathSync, 'native')
+      .mockImplementation(((p: fs.PathLike) => folded(String(p)) ?? realRealpath(p)) as typeof realRealpath);
   });
 
   afterEach(() => {

@@ -136,8 +136,9 @@ the O(1) snapshot and per-scope selections; a leaner encoding (e.g. sharing the 
   zip tree, for one — still answers `getChild` by listing; it is O(1) on the filesystem, in-memory,
   `localStorage`, File System Access and HTTP accessors. On a case-insensitive or
   Unicode-normalizing directory `lstat` alone would match an entry the listing spells differently;
-  since round 3 the lookup detects that (a case-swapped or re-normalized spelling resolving to the
-  same entry) and only then confirms the spelling with a listing, so the answer is the listing's.
+  since round 4 the lookup confirms the spelling from the entry's native real path, whose last
+  component is the on-disk name, so the answer is the listing's at O(1) on every volume —
+  case-insensitive macOS and Windows included. Only an unreadable real path falls back to a listing.
 - No cache, so no staleness: every lookup asks the backend.
 
 ### Ask 3 — don't read a cohort the policy ignores
@@ -404,3 +405,32 @@ Repo-wide, foreground, from the repo root.
 | `rush test` | `/home/user/ingest-gate-test.log` | 0 | 0 | 1 (tracked-symlink notice only) | `SUCCESS: 35 operations` |
 
 Test log is not clobbered: its `wc -c` and its NUL-stripped size are equal (7891 bytes each).
+
+## Review round 4 — the spelling check without a listing
+
+Round 3's fix for finding #1 probed the case-swapped, NFC and NFD spellings of every name and listed
+the directory whenever one resolved to the same entry. On a case-insensitive volume — default macOS
+and Windows — the case-swapped spelling *always* resolves to the same entry, so every lookup listed
+`knowledge/` again: exactly the cost #729 asked to remove, plus up to three `lstat`s per lookup
+elsewhere.
+
+- **Replaced** with a canonical-name check: after `lstat` finds a file or directory (not a link),
+  `path.basename(fs.realpathSync.native(path.join(dir, name))) === name`. `realpath(3)` on macOS and
+  `GetFinalPathNameByHandle` on Windows return each component as spelled on disk (case and
+  normalization form included); on a case-sensitive volume it is always equal. Only the last
+  component is compared, since parents may be links the real path resolves and `name` is known not to
+  be one. If the real path throws (a racing delete, a refused permission), the listing decides —
+  off the normal path. `_spellingVariants` is deleted.
+- **Tests, failing first.** In `getChild.test.ts` a folding volume is emulated by spying `lstatSync`
+  and `realpathSync.native` (no `readdirSync` inside the mocks), restored by `jest.restoreAllMocks`.
+  "a name that only matches ignoring case is not a child, and finding that out lists nothing" and "the
+  name as listed is still found, without listing" assert `readdirSync` is never called — **both red
+  against `6f4a8dc76`'s `fsTree.ts`**, green now. A third test makes the real path throw and asserts
+  the listing fallback decides both ways. A case-sensitive test pins that an ordinary lookup never
+  lists.
+- **Store-level test.** `readPath.test.ts`'s `NOTE.md` test runs on the **fs** accessor (a counted fs
+  root, `lstat` spy). Under the new code the unmocked real path would throw ENOENT for `note.md` and
+  the test would pass through the fallback; it now also spies `realpathSync.native` so it exercises
+  the normal no-listing branch, as a real folding volume would.
+- ts-json-base and ts-agent-memory: 100 % on all four metrics; `fixlint`, `lint` clean; no `c8 ignore`.
+

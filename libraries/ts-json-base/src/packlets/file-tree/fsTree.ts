@@ -65,32 +65,21 @@ function _isWithin(outer: string, inner: string): boolean {
 }
 
 /**
- * The spellings a case-insensitive or Unicode-normalizing directory treats as `name`: its
- * case-swapped form and its NFC and NFD forms, where they differ from `name`.
- */
-function _spellingVariants(name: string): ReadonlyArray<string> {
-  const swapped = Array.from(name, (c) => (c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase())).join(
-    ''
-  );
-  return [...new Set([swapped, name.normalize('NFC'), name.normalize('NFD')])].filter((v) => v !== name);
-}
-
-/**
  * Whether the entry `lstat` found for `name` in `dir` is listed under exactly that spelling.
  *
  * @remarks
- * A case-insensitive or normalizing directory resolves a lookup to an entry spelled differently, so
- * finding an entry does not prove the listing holds `name`. Where no other spelling of `name`
- * resolves to the same entry, the directory distinguishes spellings and the lookup found `name`
- * itself — the ordinary case, one extra `lstat` at most. Where one does, the directory folds
- * spellings, and only a listing can say which one is on disk.
+ * A case-insensitive or normalizing directory (default macOS and Windows volumes) resolves a lookup
+ * to an entry spelled differently, so finding an entry does not prove the listing holds `name`. The
+ * native real path reports each component as it is spelled on disk, so its last component equals
+ * `name` exactly when the listing would show `name` — one call, no listing, on every volume. Only
+ * that last component is compared: the parents may be symbolic links the real path resolves, while
+ * `name` itself is known not to be one. Should the real path be unavailable (the entry deleted
+ * meanwhile, a permission refused), the listing decides.
  */
-function _spelledExactly(dir: string, name: string, found: fs.Stats): boolean {
-  const aliased = _spellingVariants(name).some((variant) => {
-    const other = fs.lstatSync(path.join(dir, variant), { throwIfNoEntry: false });
-    return other !== undefined && other.dev === found.dev && other.ino === found.ino;
-  });
-  return !aliased || fs.readdirSync(dir).includes(name);
+function _spelledExactly(dir: string, name: string): boolean {
+  return captureResult(
+    () => path.basename(fs.realpathSync.native(path.join(dir, name))) === name
+  ).orDefaultWith(() => fs.readdirSync(dir).includes(name));
 }
 
 /**
@@ -570,17 +559,13 @@ export class FsFileTreeAccessors<TCT extends string = string>
           fs.statSync(absolutePath);
           return undefined;
         }
-        if (!_spelledExactly(absolutePath, name, stat)) {
-          // Found under another spelling: the listing shows that spelling, not this one.
+        if (!(stat.isDirectory() || stat.isFile()) || !_spelledExactly(absolutePath, name)) {
+          // A special entry, or one found under another spelling: the listing shows neither as `name`.
           return undefined;
         }
-        if (stat.isDirectory()) {
-          return DirectoryItem.create<TCT>(fullPath, this).orThrow();
-        }
-        if (stat.isFile()) {
-          return FileItem.create<TCT>(fullPath, this).orThrow();
-        }
-        return undefined;
+        return stat.isDirectory()
+          ? DirectoryItem.create<TCT>(fullPath, this).orThrow()
+          : FileItem.create<TCT>(fullPath, this).orThrow();
       })
     );
   }

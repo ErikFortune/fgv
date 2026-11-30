@@ -367,8 +367,9 @@ export interface IFileTreeDirectoryItem<TCT extends string = string> {
    *
    * That holds on a case-insensitive or Unicode-normalizing filesystem too: an entry whose listed
    * name differs from `name` in case or normalization form is not returned, exactly as a `find` over
-   * the listing by name would not return it. Such a directory is detected per lookup, and only there
-   * does the lookup fall back to listing to confirm the spelling.
+   * the listing by name would not return it. On a filesystem the spelling is confirmed from the
+   * entry's native real path, so a lookup costs the same on such a volume as on any other, and lists
+   * only if the real path cannot be read.
    * @param name - The child's name, a single path segment.
    * @returns `Success` with the child or `undefined`, or `Failure` when the directory cannot be read.
    */
