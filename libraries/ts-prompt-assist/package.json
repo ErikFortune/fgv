@@ -1,6 +1,6 @@
 {
   "name": "@fgv/ts-prompt-assist",
-  "version": "5.2.0-0",
+  "version": "5.2.0-1",
   "description": "ts-res-driven prompt resolution with Mustache substitution",
   "main": "lib/index.js",
   "types": "dist/ts-prompt-assist.d.ts",
