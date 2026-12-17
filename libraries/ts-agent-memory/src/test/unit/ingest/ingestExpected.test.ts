@@ -4,7 +4,7 @@
  */
 
 import '@fgv/ts-utils-jest';
-import { Converters, Result, succeed } from '@fgv/ts-utils';
+import { Converters, Result, fail, succeed } from '@fgv/ts-utils';
 import { FileTree } from '@fgv/ts-json-base';
 import {
   BodyConverterRegistry,
@@ -16,11 +16,14 @@ import {
   IEntityResolver,
   IFactExtractor,
   IIdentityCodec,
+  IIdentityCodecResult,
   IIngestItem,
   IIngestItemResult,
   IIngestWriteExpectation,
   IMemoryClassifier,
   IMemoryRecord,
+  ITemporalIdentityCodec,
+  ITemporalVersionAddress,
   IWritePolicy,
   InMemoryCosineIndex,
   Kind,
@@ -30,6 +33,7 @@ import {
   MemoryIngestOrchestrator,
   MemoryScopeKey,
   MemoryWriteExpectation,
+  MtmIdentityCodec,
   ResolutionVerdict,
   Tag,
   TemporalIdentityCodec,
@@ -41,10 +45,12 @@ import {
 
 const noteKind: Kind = 'note' as Kind;
 const factKind: Kind = 'fact' as Kind;
+const turnKind: Kind = 'turn' as Kind;
 
 const codecs: ReadonlyMap<Kind, IIdentityCodec> = new Map<Kind, IIdentityCodec>([
   [noteKind, new KnowledgeIdentityCodec()],
-  [factKind, TemporalIdentityCodec.create('facts').orThrow()]
+  [factKind, TemporalIdentityCodec.create('facts').orThrow()],
+  [turnKind, new MtmIdentityCodec()]
 ]);
 const policies: ReadonlyMap<Kind, IWritePolicy> = new Map<Kind, IWritePolicy>([
   [factKind, TemporalVersionedPolicy.create().orThrow()]
@@ -54,6 +60,7 @@ function registry(): BodyConverterRegistry {
   const reg = BodyConverterRegistry.create().orThrow();
   reg.register(noteKind, Converters.string);
   reg.register(factKind, Converters.string);
+  reg.register(turnKind, Converters.string);
   return reg;
 }
 
@@ -89,10 +96,10 @@ function harness(): IHarness {
   return { store, vectorIndex };
 }
 
-function record(kind: Kind, id: string, body: string): IMemoryRecord<unknown> {
+function record(kind: Kind, id: string, body: string, memoryId: string = id): IMemoryRecord<unknown> {
   return {
     envelope: {
-      id: id as MemoryId,
+      id: memoryId as MemoryId,
       entityId: id as EntityId,
       kind,
       tags: [] as ReadonlyArray<Tag>,
@@ -107,8 +114,14 @@ function record(kind: Kind, id: string, body: string): IMemoryRecord<unknown> {
   };
 }
 
-async function put(store: FileTreeMemoryStore, kind: Kind, id: string, body: string): Promise<number> {
-  return (await store.put(record(kind, id, body))).orThrow().envelope.seq;
+async function put(
+  store: FileTreeMemoryStore,
+  kind: Kind,
+  id: string,
+  body: string,
+  memoryId: string = id
+): Promise<number> {
+  return (await store.put(record(kind, id, body, memoryId))).orThrow().envelope.seq;
 }
 
 async function bodyOf(store: FileTreeMemoryStore, kind: Kind, id: string): Promise<unknown> {
@@ -157,7 +170,10 @@ function orchestrator(params: IOrchestratorParams): MemoryIngestOrchestrator {
   const entityResolver: IEntityResolver | undefined =
     resolve === undefined
       ? undefined
-      : { resolve: async (c, similar): Promise<Result<ResolutionVerdict>> => succeed(await resolve(c, similar)) };
+      : {
+          resolve: async (c, similar): Promise<Result<ResolutionVerdict>> =>
+            succeed(await resolve(c, similar))
+        };
   return MemoryIngestOrchestrator.create({
     store: params.h.store,
     registry: registry(),
@@ -283,7 +299,11 @@ describe('ingest preconditions (IIngestItem.expected)', () => {
       expect(await orch.ingestItem(item([pre(kt('doc-a'), read)]))).toSucceedAndSatisfy(
         (r: IIngestItemResult) => {
           expect(r.records[0].disposition).toBe('conflict');
-          expect(r.records[0].conflict).toMatchObject({ cause: 'caller-expected', expected: read, current: now });
+          expect(r.records[0].conflict).toMatchObject({
+            cause: 'caller-expected',
+            expected: read,
+            current: now
+          });
         }
       );
       expect(await bodyOf(h.store, noteKind, 'doc-a')).toBe('claim, retracted evidence');
@@ -402,14 +422,20 @@ describe('ingest preconditions (IIngestItem.expected)', () => {
     });
 
     describe('temporal version', () => {
-      async function seedFact(h: IHarness): Promise<{ v1: number; v2: IMemoryRecord<unknown>; scope: string }> {
+      async function seedFact(
+        h: IHarness
+      ): Promise<{ v1: number; v2: IMemoryRecord<unknown>; scope: string }> {
         const v1 = await put(h.store, factKind, 'f1', 'banana bread');
         const v2 = (await h.store.put(record(factKind, 'f1', 'apple pie'))).orThrow();
         const scope = h.store.resolveIdentity(factKind, 'f1' as EntityId).orThrow().scope;
         return { v1, v2, scope };
       }
       function factOrchestrator(h: IHarness): MemoryIngestOrchestrator {
-        return orchestrator({ h, kind: factKind, extract: async () => [candidate(factKind, 'f1', 'apple tart')] });
+        return orchestrator({
+          h,
+          kind: factKind,
+          extract: async () => [candidate(factKind, 'f1', 'apple tart')]
+        });
       }
 
       test("the current version's seq, at the entity address, writes a new version", async () => {
@@ -536,11 +562,19 @@ describe('ingest preconditions (IIngestItem.expected)', () => {
       await put(h.store, noteKind, 'doc-a', 'same body');
       const orch = orchestrator({
         h,
-        extract: async () => [candidate(noteKind, 'doc-b', 'same body'), candidate(noteKind, 'doc-c', 'other')]
+        extract: async () => [
+          candidate(noteKind, 'doc-b', 'same body'),
+          candidate(noteKind, 'doc-c', 'other')
+        ]
       });
       expect(
         await orch.ingestItem(
-          item([pre(kt('doc-b'), 99), pre(kt('doc-a'), 99), pre(kt('nowhere'), 'absent'), pre(kt('doc-c'), 'absent')])
+          item([
+            pre(kt('doc-b'), 99),
+            pre(kt('doc-a'), 99),
+            pre(kt('nowhere'), 'absent'),
+            pre(kt('doc-c'), 'absent')
+          ])
         )
       ).toSucceedAndSatisfy((r: IIngestItemResult) => {
         expect(r.records.map((rec) => rec.disposition)).toEqual(['deduped', 'written']);
@@ -566,10 +600,12 @@ describe('ingest preconditions (IIngestItem.expected)', () => {
         extract: async () => [candidate(noteKind, 'doc-b', 'apple tart')],
         resolve: async () => ({ verdict: 'new' })
       });
-      expect(await orch.ingestItem(item([pre(kt('doc-b'), 42)]))).toSucceedAndSatisfy((r: IIngestItemResult) => {
-        expect(r.records[0].disposition).toBe('conflict');
-        expect(r.records[0].conflict?.cause).toBe('neighbour-moved');
-      });
+      expect(await orch.ingestItem(item([pre(kt('doc-b'), 42)]))).toSucceedAndSatisfy(
+        (r: IIngestItemResult) => {
+          expect(r.records[0].disposition).toBe('conflict');
+          expect(r.records[0].conflict?.cause).toBe('neighbour-moved');
+        }
+      );
       expect(await bodyOf(h.store, noteKind, 'doc-b')).toBeUndefined();
     });
   });
@@ -607,7 +643,10 @@ describe('ingest preconditions (IIngestItem.expected)', () => {
       });
       const orch = orchestrator({
         h: wrapped,
-        extract: async () => [candidate(noteKind, 'doc-a', 'claim v2'), candidate(noteKind, 'doc-a', 'claim v3')]
+        extract: async () => [
+          candidate(noteKind, 'doc-a', 'claim v2'),
+          candidate(noteKind, 'doc-a', 'claim v3')
+        ]
       });
       expect(await orch.ingestItem(item([pre(kt('doc-a'), read)]))).toSucceedAndSatisfy(
         (r: IIngestItemResult) => {
@@ -631,7 +670,10 @@ describe('ingest preconditions (IIngestItem.expected)', () => {
       const now = await put(h.store, noteKind, 'doc-a', 'claim, retracted');
       const orch = orchestrator({
         h,
-        extract: async () => [candidate(noteKind, 'doc-a', 'claim v2'), candidate(noteKind, 'doc-a', 'claim v3')]
+        extract: async () => [
+          candidate(noteKind, 'doc-a', 'claim v2'),
+          candidate(noteKind, 'doc-a', 'claim v3')
+        ]
       });
       expect(await orch.ingestItem(item([pre(kt('doc-a'), read)]))).toSucceedAndSatisfy(
         (r: IIngestItemResult) => {
@@ -649,7 +691,10 @@ describe('ingest preconditions (IIngestItem.expected)', () => {
       const read = await put(h.store, noteKind, 'doc-a', 'apple pie');
       const orch = orchestrator({
         h,
-        extract: async () => [candidate(noteKind, 'doc-b', 'apple tart'), candidate(noteKind, 'doc-c', 'apple tart')],
+        extract: async () => [
+          candidate(noteKind, 'doc-b', 'apple tart'),
+          candidate(noteKind, 'doc-c', 'apple tart')
+        ],
         resolve: async (__c, similar) => ({ verdict: 'merge-into', target: similar[0].target })
       });
       expect(await orch.ingestItem(item([pre(kt('doc-a'), read)]))).toSucceedAndSatisfy(
@@ -749,6 +794,83 @@ describe('ingest preconditions (IIngestItem.expected)', () => {
     });
   });
 
+  describe('an escaping codec (MTM)', () => {
+    test('a turn address guards its record, decoded through the codec', async () => {
+      const h = harness();
+      const read = await put(h.store, turnKind, 'c1:3', 'hello', 'turn-3');
+      let moved: number = -1;
+      const orch = orchestrator({
+        h,
+        kind: turnKind,
+        extract: async () => {
+          moved = await put(h.store, turnKind, 'c1:3', 'rewritten meanwhile', 'turn-3');
+          return [candidate(turnKind, 'c1:3', 'hello again')];
+        }
+      });
+      const target: IEdgeTarget = kt('turn-3', 'conversations/c1');
+      expect(await orch.ingestItem(item([pre(target, read)]))).toSucceedAndSatisfy((r: IIngestItemResult) => {
+        expect(r.records[0].disposition).toBe('conflict');
+        expect(r.records[0].conflict).toEqual({
+          code: 'conflict',
+          cause: 'caller-expected',
+          target,
+          expected: read,
+          current: moved
+        });
+      });
+      expect(await bodyOf(h.store, turnKind, 'c1:3')).toBe('rewritten meanwhile');
+    });
+  });
+
+  describe('a custom codec whose version decoding ignores scope', () => {
+    // decodeVersion reads the entity from the stem alone, and decode always fails, so only the
+    // orchestrator's own version-stem check stands between a foreign address and entity 'f1'.
+    const laxKind: Kind = 'lax' as Kind;
+    function laxCodec(isVersioned: boolean): ITemporalIdentityCodec {
+      return {
+        encode: (entityId: EntityId): Result<IIdentityCodecResult> =>
+          succeed({ scope: 'lax/real' as MemoryScopeKey, idStem: `e-${entityId}`, isVersioned }),
+        decode: (): Result<EntityId> => fail('not decodable'),
+        verifyRoundTrip: (): Result<true> => succeed(true),
+        encodeVersion: (entityId: EntityId, seq: number): Result<string> => succeed(`${entityId}-v${seq}`),
+        decodeVersion: (__scope: MemoryScopeKey, stem: string): Result<ITemporalVersionAddress> => {
+          const m = /^(.+)-v(\d+)$/.exec(stem);
+          return m === null
+            ? fail(`'${stem}' is not a version stem`)
+            : succeed({ entityId: m[1] as EntityId, seq: Number.parseInt(m[2], 10) });
+        }
+      };
+    }
+    function laxOrchestrator(h: IHarness, isVersioned: boolean): MemoryIngestOrchestrator {
+      return MemoryIngestOrchestrator.create({
+        store: h.store,
+        registry: registry(),
+        codecs: new Map<Kind, IIdentityCodec>([[laxKind, laxCodec(isVersioned)]]),
+        classifier: { classify: () => Promise.resolve(succeed({ kind: noteKind })) },
+        extractor: { extract: () => Promise.resolve(succeed([])) },
+        relationExtractor: { relate: () => Promise.resolve(succeed([])) }
+      }).orThrow();
+    }
+
+    test.each([
+      ['a foreign scope', true, kt('f1-v3', 'bogus')],
+      ['a stem the codec would not form', true, kt('f1-v03', 'lax/real')],
+      ['an entity the codec does not version', false, kt('f1-v3', 'lax/real')]
+    ])('%s is not an address the codec produces', async (__label, isVersioned, target) => {
+      const h = harness();
+      expect(await laxOrchestrator(h, isVersioned).ingestItem(item([pre(target, 'absent')]))).toFailWith(
+        /is not an address any registered identity codec produces/
+      );
+    });
+
+    test('the version stem the codec forms in its own scope is recognized', async () => {
+      const h = harness();
+      expect(
+        await laxOrchestrator(h, true).ingestItem(item([pre(kt('f1-v3', 'lax/real'), 'absent')]))
+      ).toSucceed();
+    });
+  });
+
   test("addresses are recognized through the orchestrator's default codec", async () => {
     const h = harness();
     const read = await put(h.store, noteKind, 'doc-a', 'claim');
@@ -760,9 +882,11 @@ describe('ingest preconditions (IIngestItem.expected)', () => {
       extractor: { extract: () => Promise.resolve(succeed([candidate(noteKind, 'doc-a', 'claim v2')])) },
       relationExtractor: { relate: () => Promise.resolve(succeed([])) }
     }).orThrow();
-    expect(await orch.ingestItem(item([pre(kt('doc-a'), read)]))).toSucceedAndSatisfy((r: IIngestItemResult) => {
-      expect(r.records[0].disposition).toBe('written');
-    });
+    expect(await orch.ingestItem(item([pre(kt('doc-a'), read)]))).toSucceedAndSatisfy(
+      (r: IIngestItemResult) => {
+        expect(r.records[0].disposition).toBe('written');
+      }
+    );
   });
 
   test('an empty list behaves as no preconditions', async () => {

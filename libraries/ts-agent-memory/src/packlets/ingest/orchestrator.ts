@@ -3,7 +3,17 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { Converter, Converters, Hash, Logging, Result, Validators, fail, mapResults, succeed } from '@fgv/ts-utils';
+import {
+  Converter,
+  Converters,
+  Hash,
+  Logging,
+  Result,
+  Validators,
+  fail,
+  mapResults,
+  succeed
+} from '@fgv/ts-utils';
 import {
   Convert,
   DedupScope,
@@ -500,12 +510,17 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
       }
     }
     return fail(
-      `'${MemoryIngestOrchestrator._formatTarget(target)}' is not an address any registered identity codec produces`
+      `'${MemoryIngestOrchestrator._formatTarget(
+        target
+      )}' is not an address any registered identity codec produces`
     );
   }
 
   /** `target`'s write address under `codec`, or `undefined` when `codec` does not produce it. */
-  private static _codecWriteAddress(codec: IIdentityCodec, target: IEdgeTarget): IIdentityCodecResult | undefined {
+  private static _codecWriteAddress(
+    codec: IIdentityCodec,
+    target: IEdgeTarget
+  ): IIdentityCodecResult | undefined {
     const isTarget = (addr: IIdentityCodecResult): boolean =>
       addr.scope === target.scope && addr.idStem === target.id;
     // An entity address: the stem is the entity id itself (knowledge, a temporal entity), or decodes
@@ -519,11 +534,25 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     if (entity !== undefined || !isTemporalIdentityCodec(codec)) {
       return entity;
     }
-    // A version address: the codec's own round-trip check, then the entity it belongs to.
+    // A version address: the entity it decodes to must be versioned in this scope, and the
+    // codec must form exactly this stem for that (entity, seq). This mirrors the store's own
+    // version-stem check, so a custom codec whose round-trip ignores scope cannot map a
+    // foreign address onto an entity.
     return codec
-      .verifyRoundTrip(target.scope, target.id)
-      .onSuccess(() => codec.decodeVersion(target.scope, target.id))
-      .onSuccess((version) => codec.encode(version.entityId))
+      .decodeVersion(target.scope, target.id)
+      .onSuccess((version) =>
+        codec
+          .encode(version.entityId)
+          .onSuccess((entity) =>
+            codec
+              .encodeVersion(version.entityId, version.seq)
+              .onSuccess((stem) =>
+                entity.isVersioned && entity.scope === target.scope && stem === target.id
+                  ? succeed(entity)
+                  : fail<IIdentityCodecResult>(`'${target.id}' is not a version stem in '${target.scope}'`)
+              )
+          )
+      )
       .orDefault();
   }
 
