@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@fgv/ts-http-storage",
+      "comment": "Tests use Jest's own node environment, so they run without a localStorage ExperimentalWarning on Node 25 and later. No runtime change.",
+      "type": "none"
+    }
+  ],
+  "packageName": "@fgv/ts-http-storage"
+}
