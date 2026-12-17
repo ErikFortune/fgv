@@ -112,3 +112,16 @@ See `state.md` § Decisions. In brief:
 - The brief asks for a `code-reviewer` pass, and the run rules forbid subagents, so it was not run.
   It is needed before PR.
 - There is no Copilot loop because there is no PR.
+
+## Gate record (round 1, at 7888ccc4)
+
+| log | exit | fail-pattern grep | `warning` grep |
+|---|---|---|---|
+| `/home/user/expected-gate-rebuild.log` (`rush rebuild`) | 0 | 0 | 1, the allowed "Detected 1 Git-tracked symlinks" |
+| `/home/user/expected-gate-test.log` (`rush test`, 12m27s) | 0 | 0 | 1, the allowed "Detected 1 Git-tracked symlinks" |
+
+Also:
+- `rushx fixlint` and `rushx lint` in ts-agent-memory: clean.
+- `rush change --verify --target-branch origin/main`: passes.
+- `verify-capability-docs.mjs`: 0 failed.
+- ts-agent-memory: 1194 tests, 100% coverage on every metric, no `c8 ignore`.
