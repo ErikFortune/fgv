@@ -11,4 +11,5 @@ export * from './memoryStore';
 export * from './fileTreeMemoryStore';
 export * from './openReport';
 export * from './scopeEncoding';
+export { validateExpectation } from './storeWriteCondition';
 export * from './writeFailure';

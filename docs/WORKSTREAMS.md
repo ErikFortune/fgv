@@ -461,6 +461,9 @@ here so a stream can be found by id without opening them; each archive links bac
 the same "docs ship with the code" rule as everywhere else, so the working ledger never
 accumulates history again.
 
+**[2026-12](workstreams/2026-12.md)** — 1 shipped
+`agent-memory-ingest-expected`
+
 **[2026-11](workstreams/2026-11.md)** — 23 shipped
 `ai-assist-nullable-enum` · `agent-memory-ingest-snapshot` · `testbed-run-fixes` · `post-510-branch-model` · `post-510-package-cleanup` · `publish-hygiene-5-1-0` · `docs-regen-5-1-0` · `publish-workflow-rework` · `changelog-curation-5-1-0` · `sudoku-extraction` · `release-compat` · `mcp-task-support-vocabulary` · `agent-tasks-drain-principals` · `luna-temperature-with-effort` · `gemini-thinking-level` · `model-followups` · `fable-5-2` · `live-run-corrections` · `final-model-fixes` · `testbed-model-probes` · `model-alias-refresh` · `deps-refresh` · `model-max-output-tokens`
 

@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@fgv/ts-agent-memory",
+      "comment": "BREAKING: IngestConflict gains a third member, IIngestCallerConflict (cause 'caller-expected', with target, expected and current), and IResolvedIngestedRecordResult.conflict widens to IIngestMergeConflict | IIngestCallerConflict, so an exhaustive switch on conflict.cause or an assignment to IIngestMergeConflict needs the new case. New: IIngestItem.expected, a list of IIngestWriteExpectation ({ target, expected }) keyed by scope-qualified address. Every stage-6 write the item makes to a listed address (new, supersede, merge-into target, temporal version) passes it as the put's expected, so it is checked under the store's write lock, and a record that moved since the caller read it is a per-candidate 'conflict' rather than a silent overwrite. A version's address guards its entity (mapped by the codec, so even a version that is gone); the item's own earlier write to an address is not a conflict for its later ones; a merge-into whose snapshot seq disagrees with the caller's is refused without a write; a well-formed address the item never writes to is ignored; a non-array list, a malformed target or expected, an address no registered codec produces, or two entries for one write address fail the item before stage 1. An item without expected behaves as before. validateExpectation, the store's rule for a well-formed MemoryWriteExpectation, is now exported.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@fgv/ts-agent-memory"
+}
