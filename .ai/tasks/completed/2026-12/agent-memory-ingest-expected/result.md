@@ -125,3 +125,27 @@ Also:
 - `rush change --verify --target-branch origin/main`: passes.
 - `verify-capability-docs.mjs`: 0 failed.
 - ts-agent-memory: 1194 tests, 100% coverage on every metric, no `c8 ignore`.
+
+## Review rounds (orchestrator, appended at close)
+
+The `code-reviewer` pass the worker could not run was run by the orchestrator as two independent
+reviews.
+
+- **Review 1** (of `5f9a914e`): no P1. Its P2 was a TSDoc overclaim about when duplicates are
+  refused; round 1 (`7888ccc4`) moved every refusal before stage 1 rather than soften the doc, and
+  made an address no codec produces fail the item instead of being ignored.
+- **Review 2** (of `5f9a914e..677ba091`): no P1 or P2, three P3s, all applied by the orchestrator in
+  `e93bc87e`:
+  - **P3-1.** The version-address mapping trusted a custom codec's `verifyRoundTrip`, which need not
+    check scope. It now requires what the store's `verifyVersionStem` requires: the decoded entity
+    is versioned, in the target's scope, and `encodeVersion(entity, seq)` is exactly the target's
+    stem. The shipped `TemporalIdentityCodec` was not affected. Pinned by custom-codec tests for each
+    refusal.
+  - **P3-2.** CAPABILITIES no longer says "now exported".
+  - **P3-3.** The escaping-codec (MTM) entity path had no test; one now guards a conversation turn.
+    The suggested rename of `validateExpectation` was declined: it is the store's existing name for
+    the rule, and the package root already exports it under that name.
+
+Package gate after round 2: build, lint and `rushx test` clean, 100% coverage on every metric. The
+change is confined to the ingest orchestrator and narrows only what a custom codec's version address
+may map to, so the round-1 repo-wide gate stands.

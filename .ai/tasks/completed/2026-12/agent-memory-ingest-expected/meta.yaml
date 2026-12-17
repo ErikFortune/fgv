@@ -1,0 +1,45 @@
+id: agent-memory-ingest-expected
+status: shipped
+packages: ['@fgv/ts-agent-memory']
+prs: [809]
+openPrs: []
+opened: 2026-12-17
+closed: 2026-12-17
+summary:
+  intended: >
+    personaility#728. Let a caller state, on an IIngestItem, what it read for the records the item
+    will write, and refuse the write when the record has moved since — checked under the store's
+    write lock on every verdict path (new, supersede, merge-into target, temporal version) and
+    reported as a per-candidate conflict with a new cause. Unused preconditions are ignored;
+    'absent' refuses to recreate a withdrawn record; duplicates fail the item before stage 1.
+  shipped: >
+    IIngestItem.expected?: ReadonlyArray<IIngestWriteExpectation>, and IIngestCallerConflict
+    (cause 'caller-expected', target, expected, current) added to IngestConflict and to the
+    resolved result's conflict. Each guarded address's value is passed as the stage-6 put's
+    expected; an item's second write to an address chains on its own first write's seq; a
+    merge-into whose snapshot seq disagrees with the caller's is refused without a write. Every
+    malformed list, unknown address or duplicate fails before stage 1. validateExpectation is
+    exported. 100% coverage, repo-wide gate clean.
+  diverged: >
+    Beyond the brief: a version address maps to its entity through the codec (so it guards even a
+    version that is gone, and collides with its entity's address); an address no codec produces
+    fails the item rather than being ignored; the store's validateExpectation became a public
+    export. Review round 2 tightened the version mapping to the store's own version-stem check, so
+    a custom codec whose round-trip ignores scope cannot map a foreign address onto an entity.
+  sourceLine: '`libraries/ts-agent-memory`, answering personaility#728.'
+  headline: 'Agent-memory ingest takes caller preconditions: a record that moved since the caller read it becomes a conflict, not a silent overwrite.'
+keywords:
+  - lost write
+  - read-modify-write
+  - compare-and-set
+  - optimistic concurrency
+  - caller-expected conflict
+  - IIngestWriteExpectation
+  - MemoryWriteExpectation
+  - retraction overwritten
+  - temporal version address
+  - write lock
+relatedStreams:
+  - { id: agent-memory-cas-write, relationship: 'added the store-level expected this stream threads through ingest' }
+  - { id: agent-memory-ingest-snapshot, relationship: 'the per-item snapshot whose merge-into CAS this generalises' }
+sourceHash: sha256:279c0922b2e12915 # over brief.md + result.md

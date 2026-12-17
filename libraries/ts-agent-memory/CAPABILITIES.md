@@ -66,6 +66,7 @@ App-agnostic **storage + retrieval substrate** for agent memory and knowledge �
 
 <!-- BEGIN GENERATED: recent-additions -->
 
+- **2026-12-17** — Agent-memory ingest takes caller preconditions: a record that moved since the caller read it becomes a conflict, not a silent overwrite. ([#809](https://github.com/ErikFortune/fgv/pull/809))
 - **2026-11-30** — Agent-memory ingest no longer scans the vault per item: 0.7 ms per claim at 5 000 claims, down from 19 s. ([#803](https://github.com/ErikFortune/fgv/pull/803))
 - **2026-10-26** — A crash mid-write no longer leaves a torn memory record that fails the next open: FileTreeMemoryStore writes atomically wherever its root can, says so on store.durability, and allows one store per root per process. ([#756](https://github.com/ErikFortune/fgv/pull/756))
 - **2026-10-26** — A memory read-modify-write can no longer silently lose a concurrent update: FileTreeMemoryStore put and delete take an expected seq and fail with a conflict, and a seq is never re-issued, even across a restart. ([#759](https://github.com/ErikFortune/fgv/pull/759))
