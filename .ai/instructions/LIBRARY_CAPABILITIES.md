@@ -209,6 +209,7 @@ markers.*
 
 <!-- BEGIN GENERATED: recent-additions -->
 
+- **2026-12-17** — Agent-memory ingest takes caller preconditions: a record that moved since the caller read it becomes a conflict, not a silent… ([#809](https://github.com/ErikFortune/fgv/pull/809)) · `ts-agent-memory`
 - **2026-11-30** — Agent-memory ingest no longer scans the vault per item: 0.7 ms per claim at 5 000 claims, down from 19 s. ([#803](https://github.com/ErikFortune/fgv/pull/803)) · `ts-agent-memory` `ts-json-base`
 - **2026-11-30** — Nullable enums work on Anthropic JSON outputs: ai-assist respells them as an equivalent anyOf there and leaves every other lane… ([#804](https://github.com/ErikFortune/fgv/pull/804)) · `ts-json-base` `ts-extras`
 - **2026-11-14** — MCP's taskSupport vocabulary and a converter for it now ship in ai-assist, so a browser consumer can use them without the Node-only… ([#783](https://github.com/ErikFortune/fgv/pull/783)) · `ts-extras` `ts-extras-mcp`
@@ -218,8 +219,7 @@ markers.*
 - **2026-11-11** — ai-assist sends temperature 1 beside a reasoning effort on GPT-6 Luna and refuses any other value while it reasons, from a declared… ([#776](https://github.com/ErikFortune/fgv/pull/776)) · `ts-extras` `testbed`
 - **2026-11-11** — ai-assist sends max_completion_tokens to Groq and xAI, refuses a hand-built 'none' effort on models that cannot turn thinking off… ([#774](https://github.com/ErikFortune/fgv/pull/774)) · `ts-extras` `ts-extras-mcp` `ts-res-cli` `testbed`
 - **2026-11-10** — ai-assist sends temperature 1 to GPT-6.1 Sol and GPT-6 Astra, with or without reasoning effort, and still refuses any other value… ([#771](https://github.com/ErikFortune/fgv/pull/771)) · `ts-extras` `testbed`
-- **2026-11-09** — ai-assist turns thinking off on Claude Sonnet 5.5 with its own between_tools value, declared per model, and stops claiming… ([#769](https://github.com/ErikFortune/fgv/pull/769)) · `ts-extras` `testbed`
 
-*Showing the 10 most recent of 92. Per-package history is in each `CAPABILITIES.md`.*
+*Showing the 10 most recent of 93. Per-package history is in each `CAPABILITIES.md`.*
 
 <!-- END GENERATED: recent-additions -->

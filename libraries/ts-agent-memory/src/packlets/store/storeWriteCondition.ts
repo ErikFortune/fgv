@@ -31,8 +31,15 @@ export class WriteRefusal {
 /**
  * Require `expected` to be a non-negative integer, or `'absent'` where `allowAbsent` (a `put`; a
  * delete that expects nothing has no meaning). A malformed value is a caller error, refused before
- * the store looks at the vault.
- * @internal
+ * the store looks at the vault. `undefined` (no precondition) succeeds as `undefined`.
+ *
+ * @remarks
+ * The one rule for a well-formed {@link MemoryWriteExpectation}: the store applies it to `put` /
+ * `delete`, and the ingest orchestrator to `IIngestItem.expected` before stage 1.
+ * @param expected - The value to check.
+ * @param label - Prefix for the failure message.
+ * @param allowAbsent - Whether `'absent'` is admissible.
+ * @public
  */
 export function validateExpectation(
   expected: MemoryWriteExpectation | undefined,

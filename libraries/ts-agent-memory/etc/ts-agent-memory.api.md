@@ -452,6 +452,12 @@ export interface IIndexedMemoryRecord {
 }
 
 // @public
+export interface IIngestCallerConflict extends IMemoryWriteConflict {
+    readonly cause: 'caller-expected';
+    readonly target: IEdgeTarget;
+}
+
+// @public
 export type IIngestedRecordResult = IResolvedIngestedRecordResult | INeighbourConflictIngestedRecordResult;
 
 // @public
@@ -467,6 +473,7 @@ export interface IIngestedRecordResultBase {
 // @public
 export interface IIngestItem {
     readonly content: unknown;
+    readonly expected?: ReadonlyArray<IIngestWriteExpectation>;
     readonly id: string;
     readonly metadata?: Record<string, unknown>;
     readonly sourceId?: IEdgeTarget;
@@ -490,6 +497,12 @@ export interface IIngestNeighbourConflict {
     readonly current: MemoryWriteExpectation;
     readonly expected: number;
     readonly neighbour: IEdgeTarget;
+}
+
+// @public
+export interface IIngestWriteExpectation {
+    readonly expected: MemoryWriteExpectation;
+    readonly target: IEdgeTarget;
 }
 
 // @public
@@ -795,7 +808,7 @@ export interface INeighbourConflictIngestedRecordResult extends IIngestedRecordR
 }
 
 // @public
-export type IngestConflict = IIngestMergeConflict | IIngestNeighbourConflict;
+export type IngestConflict = IIngestMergeConflict | IIngestNeighbourConflict | IIngestCallerConflict;
 
 // @public
 export type IngestDisposition = 'written' | 'deduped' | 'merged' | 'conflict';
@@ -866,7 +879,7 @@ export interface IRelationExtractor {
 
 // @public
 export interface IResolvedIngestedRecordResult extends IIngestedRecordResultBase {
-    readonly conflict?: IIngestMergeConflict;
+    readonly conflict?: IIngestMergeConflict | IIngestCallerConflict;
     readonly resolution: ResolutionVerdict;
 }
 
@@ -1315,6 +1328,9 @@ export class TemporalVersionedPolicy implements IWritePolicy {
     readonly dedupScope: DedupScope;
     readonly mutableFields: ReadonlyArray<string>;
 }
+
+// @public
+export function validateExpectation(expected: MemoryWriteExpectation | undefined, label: string, allowAbsent: boolean): Result<MemoryWriteExpectation | undefined>;
 
 // @public
 export type VectorRebuildErrorMode = 'skip' | 'fail';
