@@ -97,7 +97,22 @@
     // GHSA-w5hq-g745-h8pq (moderate): sockjs (latest 0.3.24, via webpack-dev-server 5.x)
     // ranges uuid ^8.3.2 and has no fixed release. It only calls uuid.v4(), which uuid 11
     // exports unchanged from its CommonJS entry.
-    "sockjs>uuid": "^11.1.1"
+    "sockjs>uuid": "^11.1.1",
+    // Advisories in build and test tooling, each lifted to the first fixed release in the
+    // line the dependents already range (no major moves): cross-spawn (critical/high, via
+    // eslint), websocket-driver (critical/high, via webpack-dev-server > sockjs >
+    // faye-websocket, which ranges >=0.5.1), ws 7.x / 8.x (high, via webpack-bundle-analyzer
+    // and jsdom), minimatch 11.x (high/moderate, via rimraf > glob), http-proxy-middleware 2.x
+    // (high, via webpack-dev-server), node-forge (low), terser (moderate), semver (moderate).
+    "cross-spawn@>=7.0.0 <7.1.2": "^7.1.2",
+    "websocket-driver@<0.8.3": "^0.8.3",
+    "ws@>=7.0.0 <7.5.14": "^7.5.14",
+    "ws@>=8.0.0 <8.23.0": "^8.23.0",
+    "minimatch@>=11.0.0 <11.0.8": "^11.0.8",
+    "http-proxy-middleware@>=2.0.0 <2.0.12": "^2.0.12",
+    "node-forge@>=1.0.0 <1.4.4": "^1.4.4",
+    "terser@>=5.0.0 <5.51.3": "^5.51.3",
+    "semver@>=7.0.0 <7.8.6": "^7.8.6"
   },
 
   /**
