@@ -11,7 +11,7 @@ summary:
     will write, and refuse the write when the record has moved since — checked under the store's
     write lock on every verdict path (new, supersede, merge-into target, temporal version) and
     reported as a per-candidate conflict with a new cause. Unused preconditions are ignored;
-    'absent' refuses to recreate a withdrawn record; duplicates fail the item before stage 1.
+    'absent' refuses a write over a record that still exists; duplicates fail the item before stage 1.
   shipped: >
     IIngestItem.expected?: ReadonlyArray<IIngestWriteExpectation>, and IIngestCallerConflict
     (cause 'caller-expected', target, expected, current) added to IngestConflict and to the
@@ -26,6 +26,8 @@ summary:
     fails the item rather than being ignored; the store's validateExpectation became a public
     export. Review round 2 tightened the version mapping to the store's own version-stem check, so
     a custom codec whose round-trip ignores scope cannot map a foreign address onto an entity.
+    The brief described 'absent' as refusing to recreate a withdrawn record; it refuses a write over
+    a record that exists, and the TSDoc was corrected to say so in review.
   sourceLine: '`libraries/ts-agent-memory`, answering personaility#728.'
   headline: 'Agent-memory ingest takes caller preconditions: a record that moved since the caller read it becomes a conflict, not a silent overwrite.'
 keywords:

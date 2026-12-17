@@ -67,8 +67,10 @@ export interface IIngestItem {
    * - **Unused entries are ignored.** An entry for an address the item never writes — the candidate
    *   was a `duplicate-of`, or a `'neighbour-moved'` conflict, or no candidate addresses it — has no
    *   effect: no write means no lost write.
-   * - **`'absent'`** means "I expect no record here", e.g. a re-ingest that must not recreate a
-   *   record the caller withdrew.
+   * - **`'absent'`** means "I expect no record here": the write is refused if a record exists. For
+   *   example, a re-ingest that expects its own retraction to have removed a record, and must not
+   *   inflate it if the record is still there. It does not stop a write that recreates a withdrawn
+   *   record; to detect a retraction since a read, pass the `seq` that was read.
    * - **Refused before stage 1** — before any host hook runs and before any write: a value that is
    *   not an array; an entry whose `target` is not a scope-qualified address or whose `expected` is
    *   neither a non-negative integer nor `'absent'`; an address no codec produces; and two entries

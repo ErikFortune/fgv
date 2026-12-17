@@ -761,7 +761,8 @@ describe('ingest preconditions (IIngestItem.expected)', () => {
       ['a target with no scope', [{ target: { id: 'doc-a' }, expected: 'absent' }]],
       ['a target that is not an object', [{ target: 'knowledge/doc-a', expected: 'absent' }]],
       ['a list that is not an array', { target: kt('doc-a'), expected: 'absent' }],
-      ['a list that is a string', 'doc-a']
+      ['a list that is a string', 'doc-a'],
+      ['a null list', null]
     ])('%s', async (__label, bad) => {
       const h = harness();
       const { orch, calls } = counting(h);

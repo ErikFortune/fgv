@@ -450,7 +450,7 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
   private _keyPreconditions(item: IIngestItem): Result<KeyedPreconditions> {
     const keyed: Map<string, IIngestWriteExpectation> = new Map<string, IIngestWriteExpectation>();
     return Converters.arrayOf(ingestWriteExpectationShape)
-      .convert(item.expected ?? [])
+      .convert(item.expected === undefined ? [] : item.expected)
       .withErrorFormat((msg) => `ingest '${item.id}': expected: ${msg}`)
       .onSuccess((entries) =>
         mapResults(entries.map((pre) => this._keyPrecondition(item, pre, keyed))).onSuccess(() =>
