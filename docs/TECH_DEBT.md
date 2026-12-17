@@ -910,25 +910,6 @@ during the upgrade, confirming it would have done nothing on Rush 5.177.2. This 
 
 ## P3 — Opportunistic cleanup
 
-- **[P3] `ts-agent-memory` ingest: overlapping identity codecs can misplace a caller precondition.**
-  `MemoryIngestOrchestrator` writes through the codec for the candidate's kind (`_resolveAddress`),
-  but keys an `IIngestItem.expected` entry by trying the registered codecs in order, then the
-  default (`_writeAddressOf` in `libraries/ts-agent-memory/src/packlets/ingest/orchestrator.ts`),
-  because a target names an address, not a kind. The two agree unless two registered codecs can
-  produce the same scope-qualified address. With such a registration a version-address entry
-  could be keyed where no write looks it up, and the write would be unguarded. No configuration
-  check rejects overlapping codecs today; the shipped codecs' scope shapes cannot collide.
-
-  **Trigger**: a host registers a custom identity codec, or any change to codec registration.
-
-  **Scope sketch**: refuse overlapping codec scope roots when the orchestrator (or store) is
-  created, as a `Result` failure with a test per refusal; or key a precondition through every
-  codec and fail the item when they disagree.
-
-  **Not a P4**: a misplaced precondition is a silent lost-write guard, not a doc issue.
-
-  **Reference**: CodeRabbit on #809 (orchestrator.ts 506–509), personaility#728.
-
 - **[P3] `@fgv/ts-extras-mcp` `egress.test`: a resumed-GET over-cap test flaked once under full-suite load.** "an answer over the cap on a resumed (Last-Event-ID) GET fails its request promptly as egress-blocked too-large" failed once in a repo-wide `rush test` on the `model-alias-refresh` branch (2026-11-08), passed on retry; the branch does not touch the package.
 
   **Narrowed by `model-followups` (2026-11-11) — it is not a timing margin.** The recorded failure
