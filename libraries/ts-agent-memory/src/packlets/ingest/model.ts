@@ -42,6 +42,44 @@ export interface IIngestItem {
   readonly sourceId?: IEdgeTarget;
   /** Optional opaque metadata carried alongside the item; never interpreted by fgv. */
   readonly metadata?: Record<string, unknown>;
+  /**
+   * Optional preconditions: what the caller read at the addresses this item may write. Every
+   * stage-6 write the item makes to a listed address goes to the store as that `put`'s
+   * {@link IMemoryWriteOptions.expected | expected}, so it is checked under the store's write lock;
+   * a mismatch is a `'caller-expected'` {@link IIngestCallerConflict | conflict} and writes nothing.
+   *
+   * @remarks
+   * - **Which writes.** Every write to the address, whatever verdict led there: a `new` record, a
+   *   `supersede` (written under the candidate's own address), a `merge-into` (written under its
+   *   target's), or a new version of a temporal kind. For a versioned kind the address is the
+   *   entity's write address `(scope, idStem)`, and the value is compared with the entity's
+   *   **current** version, as `put` does; an entry naming a stored *version* of that entity (the
+   *   address {@link scopedAddressOf} gives a version) applies to the entity's writes too.
+   * - **Several writes to one address in one item.** The first passes the caller's value; each later
+   *   one passes the `seq` the item's own earlier write left, so the item does not conflict with
+   *   itself.
+   * - **Unused entries are ignored.** An entry for an address the item never writes — the candidate
+   *   was a `duplicate-of`, or a `'neighbour-moved'` conflict, or no candidate addresses it — has no
+   *   effect: no write means no lost write.
+   * - **`'absent'`** means "I expect no record here", e.g. a re-ingest that must not recreate a
+   *   record the caller withdrew.
+   * - **Refused up front.** Two entries naming the same address (after a version address is mapped
+   *   to its entity), or an `expected` that is neither a non-negative integer nor `'absent'`, fail
+   *   the item before anything else runs.
+   */
+  readonly expected?: ReadonlyArray<IIngestWriteExpectation>;
+}
+
+/**
+ * One {@link IIngestItem.expected | ingest precondition}: what the caller read at a scope-qualified
+ * address the item may write.
+ * @public
+ */
+export interface IIngestWriteExpectation {
+  /** The scope-qualified address the precondition guards. */
+  readonly target: IEdgeTarget;
+  /** The `seq` the caller read there (for a versioned kind, the current version's), or `'absent'`. */
+  readonly expected: MemoryWriteExpectation;
 }
 
 /**
@@ -131,11 +169,13 @@ export type ResolutionVerdict =
  *   `duplicate-of`, incl. every layer-1 exact `{ kind, body }` match; or a `merge-into` whose
  *   merged content the store found already stored under another id — its `id` is that record's).
  * - `merged` — merged into an existing target entity (verdict `merge-into`).
- * - `conflict` — not written, because a record the outcome depended on changed after the
- *   pre-ingest snapshot. Two causes, told apart by {@link IngestConflict | `conflict.cause`}:
- *   `'merge-target-moved'` — a `merge-into` whose target changed, so the store refused the
- *   conditional write; `'neighbour-moved'` — a layer-2 similarity neighbour was rewritten or deleted
- *   before the resolver could be shown it, so no verdict was reached. Nothing is retried.
+ * - `conflict` — not written, because a record the outcome depended on changed. Three causes, told
+ *   apart by {@link IngestConflict | `conflict.cause`}: `'merge-target-moved'` — a `merge-into`
+ *   whose target changed after the pre-ingest snapshot, so the store refused the conditional write;
+ *   `'neighbour-moved'` — a layer-2 similarity neighbour was rewritten or deleted after the snapshot,
+ *   before the resolver could be shown it, so no verdict was reached; `'caller-expected'` — the
+ *   record at an address the item guarded with {@link IIngestItem.expected} no longer held what the
+ *   caller read. Nothing is retried, and the item's other candidates are unaffected.
  * @public
  */
 export type IngestDisposition = 'written' | 'deduped' | 'merged' | 'conflict';
@@ -198,10 +238,30 @@ export interface IIngestNeighbourConflict {
 }
 
 /**
+ * A write refused because the record at an address the caller guarded with
+ * {@link IIngestItem.expected} no longer held what the caller read: the store's conditional-write
+ * conflict, tagged with its cause and the guarded address.
+ *
+ * @remarks
+ * `expected` is the caller's value, except on a later write to an address this item already wrote,
+ * where it is the `seq` that earlier write left (see {@link IIngestItem.expected}). `current` is what
+ * the store found under its write lock — except for a `merge-into` whose own snapshot precondition
+ * disagrees with the caller's: that write is refused without calling the store (the locked check
+ * could not pass both), and `current` is the `seq` the pre-ingest snapshot held.
+ * @public
+ */
+export interface IIngestCallerConflict extends IMemoryWriteConflict {
+  /** Always `'caller-expected'`. */
+  readonly cause: 'caller-expected';
+  /** The address as the caller's {@link IIngestWriteExpectation.target | precondition} named it. */
+  readonly target: IEdgeTarget;
+}
+
+/**
  * Why a candidate's outcome is a `conflict`, discriminated by `cause`.
  * @public
  */
-export type IngestConflict = IIngestMergeConflict | IIngestNeighbourConflict;
+export type IngestConflict = IIngestMergeConflict | IIngestNeighbourConflict | IIngestCallerConflict;
 
 /**
  * Fields every per-candidate outcome carries.
@@ -215,6 +275,8 @@ export interface IIngestedRecordResultBase {
   /**
    * The stored record's id: the newly-written id (`written` / `merged`), or the existing target's
    * id (`deduped`, and the merge target's for a `'merge-target-moved'` conflict). For a
+   * `'caller-expected'` conflict it is the id the write would have gone to (the merge target's for a
+   * `merge-into`, otherwise the candidate's own). For a
    * `'neighbour-moved'` conflict it is the candidate's **own** id, the one it would have been
    * written under — never the neighbour's, which is in `conflict.neighbour`.
    */
@@ -240,18 +302,20 @@ export interface IIngestedRecordResultBase {
 }
 
 /**
- * The outcome of a candidate a verdict was reached for: written, deduped, merged, or a
- * `merge-into` the store refused because its target moved.
+ * The outcome of a candidate a verdict was reached for: written, deduped, merged, or a write
+ * refused because its target moved (`'merge-target-moved'`) or a caller precondition failed
+ * (`'caller-expected'`).
  * @public
  */
 export interface IResolvedIngestedRecordResult extends IIngestedRecordResultBase {
   /** The resolution verdict fgv reached (or the resolver returned). */
   readonly resolution: ResolutionVerdict;
   /**
-   * Set exactly when `disposition` is `conflict`: the `seq` the merge expected at its target and
-   * the `seq` the store found there (`'absent'` when the target had gone).
+   * Set exactly when `disposition` is `conflict`: the `seq` the write expected and the `seq` found
+   * (`'absent'` when the record had gone), with the cause — a `merge-into` target that moved since the
+   * snapshot, or a caller precondition ({@link IIngestItem.expected}) that failed.
    */
-  readonly conflict?: IIngestMergeConflict;
+  readonly conflict?: IIngestMergeConflict | IIngestCallerConflict;
 }
 
 /**

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { Hash, Logging, Result, fail, mapResults, succeed } from '@fgv/ts-utils';
+import { Hash, Logging, Result, fail, formatValueForMessage, mapResults, succeed } from '@fgv/ts-utils';
 import {
   Convert,
   DedupScope,
@@ -52,6 +52,7 @@ import {
   IIngestItem,
   IIngestItemResult,
   IIngestNeighbourConflict,
+  IIngestWriteExpectation,
   IIngestedRecordResult,
   IMemoryClassification,
   IngestDisposition,
@@ -194,6 +195,8 @@ interface ILayer2Read {
 interface IPlannedItem {
   readonly plans: ReadonlyArray<CandidatePlan>;
   readonly edges: ReadonlyArray<ICandidateEdge>;
+  /** The item's preconditions, keyed by the {@link edgeTargetKey} of the write address each guards. */
+  readonly preconditions: ReadonlyMap<string, IIngestWriteExpectation>;
 }
 
 /** A candidate no verdict was reached for: reported as a `'neighbour-moved'` conflict, never written. */
@@ -293,7 +296,7 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
 
   /** {@inheritDoc IMemoryIngestOrchestrator.ingestItem} */
   public async ingestItem(item: IIngestItem): Promise<Result<IIngestItemResult>> {
-    return (await this._classify(item))
+    return (await MemoryIngestOrchestrator._checkExpectations(item).thenOnSuccess(() => this._classify(item)))
       .thenOnSuccess((classification) => this._extract(item, classification))
       .thenOnSuccess((candidates) => this._processCandidates(item, candidates));
   }
@@ -354,14 +357,20 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     } finally {
       snapshot.release();
     }
-    return planned.thenOnSuccess(async ({ plans, edges }) => {
+    return planned.thenOnSuccess(async ({ plans, edges, preconditions }) => {
       // Stage 6: load-with-provenance, in extraction order. `written` carries the seq this pass left
       // at each entity, so a later merge into an entity an earlier candidate just wrote expects that
       // write rather than the snapshot's — the pass's own writes are not conflicts.
       const records: IIngestedRecordResult[] = [];
       const written: Map<string, number> = new Map<string, number>();
       for (const plan of plans) {
-        const outcome: Result<IIngestedRecordResult> = await this._loadCandidate(item, plan, edges, written);
+        const outcome: Result<IIngestedRecordResult> = await this._loadCandidate(
+          item,
+          plan,
+          edges,
+          written,
+          preconditions
+        );
         if (outcome.isFailure()) {
           return fail(outcome.message);
         }
@@ -381,6 +390,12 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     if (scopable.isFailure()) {
       return fail(`ingest '${item.id}': ${scopable.message}`);
     }
+    const preconditionsResult: Result<ReadonlyMap<string, IIngestWriteExpectation>> =
+      this._keyPreconditions(item, snapshot);
+    if (preconditionsResult.isFailure()) {
+      return fail(preconditionsResult.message);
+    }
+    const preconditions: ReadonlyMap<string, IIngestWriteExpectation> = preconditionsResult.value;
 
     // Stage 3b + 4: validate each body and resolve a verdict/plan.
     const plans: CandidatePlan[] = [];
@@ -401,7 +416,80 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     );
     return (
       await this._relate(item, writablePlans, MemoryIngestOrchestrator._collapseRedirects(plans), snapshot)
-    ).onSuccess((edges) => succeed({ plans, edges }));
+    ).onSuccess((edges) => succeed({ plans, edges, preconditions }));
+  }
+
+  /**
+   * Refuse, before stage 1, an item whose preconditions name one address twice or carry an
+   * `expected` the store would refuse. Checked up front so a malformed entry cannot hide behind
+   * being unused.
+   */
+  private static _checkExpectations(item: IIngestItem): Result<true> {
+    const seen: Set<string> = new Set<string>();
+    return mapResults(
+      (item.expected ?? []).map((pre) => {
+        const where: string = MemoryIngestOrchestrator._formatTarget(pre.target);
+        const value: MemoryWriteExpectation = pre.expected;
+        if (value !== 'absent' && !(Number.isSafeInteger(value) && value >= 0)) {
+          return fail<true>(
+            `ingest '${item.id}': expected for '${where}' must be a non-negative integer seq or 'absent' ` +
+              `(got ${formatValueForMessage(value)})`
+          );
+        }
+        const key: string = edgeTargetKey(pre.target);
+        if (seen.has(key)) {
+          return fail<true>(`ingest '${item.id}': expected names '${where}' more than once`);
+        }
+        seen.add(key);
+        return succeed(true);
+      })
+    ).onSuccess(() => succeed(true));
+  }
+
+  /**
+   * Key each precondition by the write address it guards. An entry naming a stored version of a
+   * versioned kind guards that entity's write address `(scope, idStem)`, since every write to the
+   * entity goes there; any other entry is used as named. The snapshot only finds the entity a
+   * version belongs to — nothing is checked against it. Two entries that land on one address fail
+   * the item.
+   */
+  private _keyPreconditions(
+    item: IIngestItem,
+    snapshot: IMemoryEntrySnapshot
+  ): Result<ReadonlyMap<string, IIngestWriteExpectation>> {
+    const keyed: Map<string, IIngestWriteExpectation> = new Map<string, IIngestWriteExpectation>();
+    return mapResults(
+      (item.expected ?? []).map((pre) =>
+        this._writeAddressOf(pre.target, snapshot).onSuccess((address) => {
+          const key: string = edgeTargetKey(address);
+          const prior: IIngestWriteExpectation | undefined = keyed.get(key);
+          if (prior !== undefined) {
+            return fail<true>(
+              `ingest '${item.id}': expected names '${MemoryIngestOrchestrator._formatTarget(
+                prior.target
+              )}' and '${MemoryIngestOrchestrator._formatTarget(
+                pre.target
+              )}', which both address '${MemoryIngestOrchestrator._formatTarget(address)}'`
+            );
+          }
+          keyed.set(key, pre);
+          return succeed(true);
+        })
+      )
+    ).onSuccess(() => succeed(keyed));
+  }
+
+  /** The address a write to `target`'s record goes to: the entity's, for a stored version. */
+  private _writeAddressOf(target: IEdgeTarget, snapshot: IMemoryEntrySnapshot): Result<IEdgeTarget> {
+    const entry: IIndexedMemoryEntry | undefined = snapshot.get(target);
+    const addr: IIdentityCodecResult | undefined =
+      entry === undefined
+        ? undefined
+        : this._resolveAddress(entry.envelope.entityId, entry.envelope.kind).orDefault();
+    if (addr === undefined || !addr.isVersioned) {
+      return succeed(target);
+    }
+    return Convert.memoryId.convert(addr.idStem).onSuccess((id) => succeed({ scope: addr.scope, id }));
   }
 
   /** Stage 3b + 4 for one candidate: validate body, resolve address, resolve verdict. */
@@ -935,7 +1023,8 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     item: IIngestItem,
     plan: CandidatePlan,
     allEdges: ReadonlyArray<ICandidateEdge>,
-    written: Map<string, number>
+    written: Map<string, number>,
+    preconditions: ReadonlyMap<string, IIngestWriteExpectation>
   ): Promise<Result<IIngestedRecordResult>> {
     if (plan.kind === 'neighbour-conflict') {
       // No write and no verdict: a neighbour the resolver would have judged moved under it. The
@@ -963,8 +1052,39 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
       });
     }
     const entityKey: string = `${plan.candidate.envelope.kind}\0${plan.writeEntityId}`;
+    // The caller's precondition for this write's address, if any (see `IIngestItem.expected`).
+    const caller: IIngestWriteExpectation | undefined = preconditions.get(refKey);
+    const ownSeq: number | undefined = written.get(entityKey);
+    if (
+      caller !== undefined &&
+      ownSeq === undefined &&
+      plan.mergeExpected !== undefined &&
+      caller.expected !== plan.mergeExpected
+    ) {
+      // The merge's snapshot precondition and the caller's disagree, so the locked check could not
+      // pass both: refuse without writing. The record moved between the caller's read and the
+      // snapshot, so the caller's precondition is what failed; `current` is the snapshot's.
+      return succeed<IIngestedRecordResult>({
+        candidate: plan.candidate,
+        resolution: plan.verdict,
+        disposition: 'conflict',
+        id: plan.refId,
+        edges: myEdges,
+        conflict: {
+          code: 'conflict',
+          cause: 'caller-expected',
+          target: caller.target,
+          expected: caller.expected,
+          current: plan.mergeExpected
+        }
+      });
+    }
+    // A later write to an address this pass already wrote expects that write; otherwise the
+    // caller's precondition, else the merge's. With neither, the write is unconditional, as before.
     const expected: MemoryWriteExpectation | undefined =
-      plan.mergeExpected === undefined ? undefined : written.get(entityKey) ?? plan.mergeExpected;
+      caller === undefined && plan.mergeExpected === undefined
+        ? undefined
+        : ownSeq ?? caller?.expected ?? plan.mergeExpected;
     return this._buildRecord(item, plan, myEdges).thenOnSuccess(async (record) => {
       const put: MemoryWriteResult<IMemoryRecord<unknown>> = await this._store.put(
         record,
@@ -983,14 +1103,18 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
         });
       }
       if (failure?.code === 'conflict') {
-        // Reported, not retried: the target moved since the snapshot this merge was planned from.
+        // Reported, not retried: the record moved since the caller read it, or since the snapshot
+        // this merge was planned from. A caller precondition is the more specific statement.
         return succeed<IIngestedRecordResult>({
           candidate: plan.candidate,
           resolution: plan.verdict,
           disposition: 'conflict',
           id: plan.refId,
           edges: myEdges,
-          conflict: { ...failure, cause: 'merge-target-moved' }
+          conflict:
+            caller !== undefined
+              ? { ...failure, cause: 'caller-expected', target: caller.target }
+              : { ...failure, cause: 'merge-target-moved' }
         });
       }
       return put.asResult
