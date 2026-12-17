@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@fgv/ks",
+      "comment": "Accept Node 26 (>=26.13.0 <27.0.0, the 26 LTS line) alongside Node 22 and 24 in engines.node.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@fgv/ks"
+}
