@@ -7,5 +7,11 @@
   // the fix; see coverageResultsProcessor.js for the rationale.
   "extends": "@rushstack/heft-node-rig/profiles/default/config/jest.config.json",
 
-  "testResultsProcessor": "<packageDir:@fgv/heft-dual-rig>/profiles/default/config/coverageResultsProcessor.js"
+  "testResultsProcessor": "<packageDir:@fgv/heft-dual-rig>/profiles/default/config/coverageResultsProcessor.js",
+
+  // Jest's own `jest-environment-node`, not the older copy heft-jest-plugin resolves. On Node 25+
+  // that older copy reads the `localStorage` global while building each environment, which prints an
+  // ExperimentalWarning in every worker; Jest's copy leaves Web Storage alone unless a test uses it.
+  // A package's own `testEnvironment` still wins.
+  "testEnvironment": "node"
 }

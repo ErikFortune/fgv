@@ -1,0 +1,7 @@
+{
+  "extends": "@rushstack/heft-node-rig/profiles/default/config/jest.config.json",
+
+  // Jest's own `jest-environment-node`, not the older copy heft-jest-plugin resolves, which prints a
+  // localStorage ExperimentalWarning in every worker on Node 25+. Matches @fgv/heft-dual-rig.
+  "testEnvironment": "node"
+}

@@ -219,8 +219,8 @@ rushx build           # Builds only current project
 
 ## Runtime Requirements
 
-- **Node.js**: `>=22.22.0 <23.0.0 || >=24.15.0 <25.0.0` (`rush.json` `nodeSupportedVersionRange`;
-  CI runs 24.15.0)
+- **Node.js**: `>=22.22.0 <23.0.0 || >=24.15.0 <25.0.0 || >=26.13.0 <27.0.0` (`rush.json`
+  `nodeSupportedVersionRange`; CI runs 24.15.0)
 - **pnpm**: 11.28.9 (`rush.json` `pnpmVersion`, managed by Rush)
 
 ---
