@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@fgv/heft-dual-rig",
+      "comment": "The rig's default Jest test environment is now Jest's own jest-environment-node (testEnvironment 'node') instead of the older copy heft-jest-plugin resolves, which printed a localStorage ExperimentalWarning in every worker on Node 25 and later.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@fgv/heft-dual-rig"
+}
