@@ -872,6 +872,64 @@ describe('ingest preconditions (IIngestItem.expected)', () => {
     });
   });
 
+  describe('codecs that overlap', () => {
+    // A flat codec whose scope for entity 'f1-v3' is the temporal codec's scope for entity 'f1':
+    // 'facts/entities/f1/f1-v3' is the flat entity's own address and the temporal entity's version.
+    const flatKind: Kind = 'flat' as Kind;
+    const flatCodec: IIdentityCodec = {
+      encode: (entityId: EntityId): Result<IIdentityCodecResult> =>
+        succeed({ scope: 'facts/entities/f1' as MemoryScopeKey, idStem: entityId, isVersioned: false }),
+      decode: (): Result<EntityId> => fail('not decodable'),
+      verifyRoundTrip: (): Result<true> => succeed(true)
+    };
+    function build(
+      h: IHarness,
+      codecMap: ReadonlyMap<Kind, IIdentityCodec>,
+      classify: jest.Mock,
+      defaultCodec?: IIdentityCodec
+    ): MemoryIngestOrchestrator {
+      return MemoryIngestOrchestrator.create({
+        store: h.store,
+        registry: registry(),
+        codecs: codecMap,
+        defaultCodec,
+        classifier: { classify },
+        extractor: { extract: () => Promise.resolve(succeed([])) },
+        relationExtractor: { relate: () => Promise.resolve(succeed([])) }
+      }).orThrow();
+    }
+
+    test('an address two codecs map to different write addresses fails the item before stage 1', async () => {
+      const h = harness();
+      const classify = jest.fn(() => Promise.resolve(succeed({ kind: noteKind })));
+      const orch = build(
+        h,
+        new Map<Kind, IIdentityCodec>([
+          [factKind, TemporalIdentityCodec.create('facts').orThrow()],
+          [flatKind, flatCodec]
+        ]),
+        classify
+      );
+      expect(await orch.ingestItem(item([pre(kt('f1-v3', 'facts/entities/f1'), 'absent')]))).toFailWith(
+        /is ambiguous: registered identity codecs map it to different write addresses \('facts\/entities\/f1\/f1', 'facts\/entities\/f1\/f1-v3'\)/
+      );
+      expect(classify).not.toHaveBeenCalled();
+    });
+
+    test('codecs that agree on an address are not ambiguous', async () => {
+      const h = harness();
+      const classify = jest.fn(() => Promise.resolve(succeed({ kind: noteKind })));
+      const orch = build(
+        h,
+        new Map<Kind, IIdentityCodec>([[noteKind, new KnowledgeIdentityCodec()]]),
+        classify,
+        new KnowledgeIdentityCodec()
+      );
+      expect(await orch.ingestItem(item([pre(kt('doc-a'), 'absent')]))).toSucceed();
+      expect(classify).toHaveBeenCalled();
+    });
+  });
+
   test("addresses are recognized through the orchestrator's default codec", async () => {
     const h = harness();
     const read = await put(h.store, noteKind, 'doc-a', 'claim');

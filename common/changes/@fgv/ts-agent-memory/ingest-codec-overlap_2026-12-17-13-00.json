@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@fgv/ts-agent-memory",
+      "comment": "Ingest preconditions: an `IIngestItem.expected` address that two registered identity codecs map to different write addresses now fails the item before stage 1, instead of being keyed by the first codec that recognizes it.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@fgv/ts-agent-memory"
+}

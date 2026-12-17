@@ -73,8 +73,9 @@ export interface IIngestItem {
    *   record; to detect a retraction since a read, pass the `seq` that was read.
    * - **Refused before stage 1** — before any host hook runs and before any write: a value that is
    *   not an array; an entry whose `target` is not a scope-qualified address or whose `expected` is
-   *   neither a non-negative integer nor `'absent'`; an address no codec produces; and two entries
-   *   that name the same write address, including a version address and its entity's.
+   *   neither a non-negative integer nor `'absent'`; an address no codec produces, or one that two
+   *   codecs map to different write addresses; and two entries that name the same write address,
+   *   including a version address and its entity's.
    * - **Only the written address is guarded.** A write can change other records as a side effect of
    *   the kind's write policy — a capped policy's admission can cull a sibling record Y from the
    *   cohort when it admits X — and a precondition on Y does not stop that: it guards writes *to* Y's

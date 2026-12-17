@@ -492,28 +492,45 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
    * registered codec produces is its own write address; the address of a version of a versioned kind
    * — the address {@link scopedAddressOf} gives a stored version, whether or not that version exists
    * — is its entity's write address. An address no codec produces fails.
+   *
+   * Every codec is asked, not just the first that recognises `target`. Stage 6 writes through the
+   * codec for the candidate's kind, and a target names only an address, so if two codecs map it to
+   * different write addresses no single answer is safe: a precondition keyed under one of them could
+   * be missed by a write under the other. That fails the item, naming both addresses.
    */
   private _writeAddressOf(target: IEdgeTarget): Result<IEdgeTarget> {
     const codecs: ReadonlyArray<IIdentityCodec> = [
       ...this._codecs.values(),
       ...(this._defaultCodec !== undefined ? [this._defaultCodec] : [])
     ];
+    const found: Map<string, IIdentityCodecResult> = new Map<string, IIdentityCodecResult>();
     for (const codec of codecs) {
       const address: IIdentityCodecResult | undefined = MemoryIngestOrchestrator._codecWriteAddress(
         codec,
         target
       );
       if (address !== undefined) {
-        return Convert.memoryId
-          .convert(address.idStem)
-          .onSuccess((id) => succeed<IEdgeTarget>({ scope: address.scope, id }));
+        found.set(`${address.scope}/${address.idStem}`, address);
       }
     }
-    return fail(
-      `'${MemoryIngestOrchestrator._formatTarget(
-        target
-      )}' is not an address any registered identity codec produces`
-    );
+    const named: string = MemoryIngestOrchestrator._formatTarget(target);
+    const addresses: ReadonlyArray<IIdentityCodecResult> = [...found.values()];
+    if (addresses.length === 0) {
+      return fail(`'${named}' is not an address any registered identity codec produces`);
+    }
+    if (addresses.length > 1) {
+      return fail(
+        `'${named}' is ambiguous: registered identity codecs map it to different write addresses (${[
+          ...found.keys()
+        ]
+          .map((key) => `'${key}'`)
+          .join(', ')})`
+      );
+    }
+    const [address] = addresses;
+    return Convert.memoryId
+      .convert(address.idStem)
+      .onSuccess((id) => succeed<IEdgeTarget>({ scope: address.scope, id }));
   }
 
   /** `target`'s write address under `codec`, or `undefined` when `codec` does not produce it. */
