@@ -70,8 +70,8 @@ scope-qualified address, with `expected` a `seq` or `'absent'`, as on `put`.
 
 - **What it guards.** Every stage-6 write the item makes to the address, whatever the verdict: `new`,
   `supersede` (the candidate's own address), `merge-into` (the target's), and a temporal version (the
-  entity's address; an entry naming a stored version is mapped to its entity through the snapshot,
-  which is used only for that mapping). The value goes to the store as that `put`'s `expected` and is
+  entity's address; an entry naming a version is mapped to its entity by the codec, with no store
+  read, so it guards the entity even if that version is gone). The value goes to the store as that `put`'s `expected` and is
   checked **under the write lock**, never against the snapshot.
 - **The item's own writes chain.** The first write to a guarded address passes the caller's value;
   a later write in the same item passes the `seq` its own earlier write left, as two merges into one
@@ -87,9 +87,13 @@ scope-qualified address, with `expected` a `seq` or `'absent'`, as on `put`.
   other candidates and their edges are still written, nothing is rolled back, and nothing is retried.
 - **Unused entries are ignored.** An entry for an address the item never writes (a `duplicate-of`, a
   `'neighbour-moved'` conflict, or no candidate at all) has no effect: no write, no lost write.
-- **Refused up front, before stage 1.** Two entries for one address, or a value that is neither a
-  non-negative integer nor `'absent'`. Two entries that map to one entity (a version address and the
-  entity's) are refused once the snapshot is open, before any write.
+- **Refused before stage 1**, before any host hook or write:
+  - a list that is not an array;
+  - a malformed `target`, or a malformed `expected` (judged by the store's own `validateExpectation`);
+  - an address no registered codec produces;
+  - two entries for one write address, including a version address and its entity's.
+- **Only the written address is guarded.** A capped policy's admission of X can cull a record Y in
+  its cohort, and a precondition on Y does not prevent it.
 
 ---
 

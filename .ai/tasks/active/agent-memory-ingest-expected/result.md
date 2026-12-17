@@ -16,7 +16,7 @@
   - `_checkExpectations` runs before stage 1.
   - `_keyPreconditions` / `_writeAddressOf` run inside the snapshot, before stage 3b.
   - Stage 6 (`_loadCandidate`) picks the write's `expected` and classifies the conflict.
-- **Tests:** `src/test/unit/ingest/ingestExpected.test.ts`, 27 tests. Package coverage is 100%, and the
+- **Tests:** `src/test/unit/ingest/ingestExpected.test.ts`, 38 tests after round 1. Package coverage is 100%, and the
   existing ingest suites (orchestrator, snapshot, dedupScope, antagonist, cycleGuard) are unchanged and
   green.
 - **Docs:** `CAPABILITIES.md` (conditional writes, Ingest, the read-modify-write shortcut) and
@@ -41,10 +41,18 @@
   (`'caller-expected'`, `current` = the snapshot's `seq`). The locked check could not pass both values.
 - **Unused entries are ignored.** This is pinned for `duplicate-of`, `'neighbour-moved'`, and an
   address no candidate writes.
-- **Refused before stage 1:** two entries with the same address, and a value that is not a
-  non-negative safe integer or `'absent'`. The classifier is never called, which is tested.
-- **Version addresses.** An entry naming a stored version maps to the entity's write address. Once
-  mapped, an entry that collides with another fails the item before any write.
+- **Refused before stage 1**, before any host hook or write (the classifier is never called, which is
+  tested):
+  - a non-array list;
+  - a malformed `target` (`edgeTargetConverter`);
+  - a malformed `expected` (the store's own `validateExpectation`, now exported);
+  - an address no registered codec produces;
+  - two entries for one write address.
+- **Version addresses.** An entry naming a version maps to its entity's write address by codec
+  alone, so it guards the entity even when that version is gone. A version address and its entity's
+  address in one item collide and fail the item before stage 1.
+- **Only the written address is guarded.** A capped policy's admission of X can cull a record Y in its
+  cohort, and a precondition on Y does not prevent that. This is documented, not enforced.
 
 ## Atomicity matched
 
@@ -70,10 +78,18 @@ This is pinned by "a conflict leaves the item's other candidates written".
    re-check. It is sound because `current` at lock time cannot equal two different values.
 4. **The item's own write → its next write to the same entity.** The `seq` the first write returned
    is re-checked under the lock on the second, so an outside write between the two still conflicts.
-5. **Version → entity mapping** reads the snapshot. A version's entity cannot change (the version lives
-   in the entity's subtree scope), so nothing is checked there and nothing needs a re-check.
-6. **Up-front validation** reads only the item, not store state.
+5. **Version → entity mapping** is done by the codec, with no store read, so no window opens.
+6. **Up-front validation** reads only the item and the codecs, not store state.
 7. **Layer-2 neighbour read** is existing and unchanged.
+8. **Admission-cohort side effects are not guarded.** A write to X, admitted by a capped policy, can
+   cull a guarded Y under the same lock. Y's precondition guards writes *to* Y only. This is
+   documented in the TSDoc and CAPABILITIES.
+
+## Round 1
+
+See `state.md` § Round 1. The mapped collision and every other refusal now happen before stage 1. A
+version address is mapped by the codec, so it is never dropped. An address no codec produces fails
+the item.
 
 ## Decisions
 

@@ -53,8 +53,14 @@ export interface IIngestItem {
    *   `supersede` (written under the candidate's own address), a `merge-into` (written under its
    *   target's), or a new version of a temporal kind. For a versioned kind the address is the
    *   entity's write address `(scope, idStem)`, and the value is compared with the entity's
-   *   **current** version, as `put` does; an entry naming a stored *version* of that entity (the
-   *   address {@link scopedAddressOf} gives a version) applies to the entity's writes too.
+   *   **current** version, as `put` does. An entry may name the entity's address or the address of
+   *   one of its versions, exactly as {@link scopedAddressOf} gives a stored version; a version
+   *   address applies to the entity's writes, whether or not that version still exists. The mapping
+   *   is the codec's, not a store read.
+   * - **Name the address exactly.** Every other entry must name an address exactly as
+   *   {@link scopedAddressOf} gives the record (the `(scope, idStem)` its kind's codec produces).
+   *   An address none of the orchestrator's codecs produces fails the item; a well-formed address no
+   *   write in this item goes to is ignored (below).
    * - **Several writes to one address in one item.** The first passes the caller's value; each later
    *   one passes the `seq` the item's own earlier write left, so the item does not conflict with
    *   itself.
@@ -63,9 +69,14 @@ export interface IIngestItem {
    *   effect: no write means no lost write.
    * - **`'absent'`** means "I expect no record here", e.g. a re-ingest that must not recreate a
    *   record the caller withdrew.
-   * - **Refused up front.** Two entries naming the same address (after a version address is mapped
-   *   to its entity), or an `expected` that is neither a non-negative integer nor `'absent'`, fail
-   *   the item before anything else runs.
+   * - **Refused before stage 1** — before any host hook runs and before any write: a value that is
+   *   not an array; an entry whose `target` is not a scope-qualified address or whose `expected` is
+   *   neither a non-negative integer nor `'absent'`; an address no codec produces; and two entries
+   *   that name the same write address, including a version address and its entity's.
+   * - **Only the written address is guarded.** A write can change other records as a side effect of
+   *   the kind's write policy — a capped policy's admission can cull a sibling record Y from the
+   *   cohort when it admits X — and a precondition on Y does not stop that: it guards writes *to* Y's
+   *   address, not records a write elsewhere evicts.
    */
   readonly expected?: ReadonlyArray<IIngestWriteExpectation>;
 }
@@ -166,8 +177,9 @@ export type ResolutionVerdict =
  * - `written` — persisted as a fresh record (verdict `new`), or as a superseding
  *   record (verdict `supersede`).
  * - `deduped` — not written; an existing record satisfied it (verdict
- *   `duplicate-of`, incl. every layer-1 exact `{ kind, body }` match; or a `merge-into` whose
- *   merged content the store found already stored under another id — its `id` is that record's).
+ *   `duplicate-of`, incl. every layer-1 exact `{ kind, body }` match; or a conditional write — a
+ *   `merge-into`, or any write guarded by {@link IIngestItem.expected} — whose content the store
+ *   found already stored under another id of a `'content'`-scoped kind: its `id` is that record's).
  * - `merged` — merged into an existing target entity (verdict `merge-into`).
  * - `conflict` — not written, because a record the outcome depended on changed. Three causes, told
  *   apart by {@link IngestConflict | `conflict.cause`}: `'merge-target-moved'` — a `merge-into`

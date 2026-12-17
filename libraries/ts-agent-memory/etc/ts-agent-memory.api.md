@@ -1330,6 +1330,9 @@ export class TemporalVersionedPolicy implements IWritePolicy {
 }
 
 // @public
+export function validateExpectation(expected: MemoryWriteExpectation | undefined, label: string, allowAbsent: boolean): Result<MemoryWriteExpectation | undefined>;
+
+// @public
 export type VectorRebuildErrorMode = 'skip' | 'fail';
 
 // (No @packageDocumentation comment for this package)

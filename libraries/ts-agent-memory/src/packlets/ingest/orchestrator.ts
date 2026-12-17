@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { Hash, Logging, Result, fail, formatValueForMessage, mapResults, succeed } from '@fgv/ts-utils';
+import { Converter, Converters, Hash, Logging, Result, Validators, fail, mapResults, succeed } from '@fgv/ts-utils';
 import {
   Convert,
   DedupScope,
@@ -21,19 +21,21 @@ import {
   MemoryId,
   Tag,
   edgeTargetKey,
+  isTemporalIdentityCodec,
   isTemporalRecord,
   isVersionCurrent,
   selectCurrentVersion,
   scopedAddressOf
 } from '../types';
-import { IBodyConverterRegistry } from '../converters';
+import { IBodyConverterRegistry, edgeTargetConverter } from '../converters';
 import {
   IMemoryEntrySnapshot,
   IMemoryStore,
   IMemoryWriteFailure,
   MemoryWriteExpectation,
   MemoryWriteResult,
-  exactBodyKey
+  exactBodyKey,
+  validateExpectation
 } from '../store';
 import { IIndexedMemoryEntry } from '../index';
 import { IVectorIndex, IVectorQueryHit, MemoryEmbedder } from '../vector';
@@ -195,9 +197,20 @@ interface ILayer2Read {
 interface IPlannedItem {
   readonly plans: ReadonlyArray<CandidatePlan>;
   readonly edges: ReadonlyArray<ICandidateEdge>;
-  /** The item's preconditions, keyed by the {@link edgeTargetKey} of the write address each guards. */
-  readonly preconditions: ReadonlyMap<string, IIngestWriteExpectation>;
 }
+
+/** The item's preconditions, keyed by the {@link edgeTargetKey} of the write address each guards. */
+type KeyedPreconditions = ReadonlyMap<string, IIngestWriteExpectation>;
+
+/**
+ * The shape of an {@link IIngestWriteExpectation}, for a caller that bypassed the type system. The
+ * range of `expected` is the store's own rule, {@link validateExpectation}, applied after this.
+ */
+const ingestWriteExpectationShape: Converter<IIngestWriteExpectation> =
+  Converters.object<IIngestWriteExpectation>({
+    target: edgeTargetConverter,
+    expected: Converters.oneOf<MemoryWriteExpectation>([Converters.literal('absent'), Validators.number])
+  });
 
 /** A candidate no verdict was reached for: reported as a `'neighbour-moved'` conflict, never written. */
 interface INeighbourConflictPlan {
@@ -296,9 +309,11 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
 
   /** {@inheritDoc IMemoryIngestOrchestrator.ingestItem} */
   public async ingestItem(item: IIngestItem): Promise<Result<IIngestItemResult>> {
-    return (await MemoryIngestOrchestrator._checkExpectations(item).thenOnSuccess(() => this._classify(item)))
-      .thenOnSuccess((classification) => this._extract(item, classification))
-      .thenOnSuccess((candidates) => this._processCandidates(item, candidates));
+    return this._keyPreconditions(item).thenOnSuccess(async (preconditions) =>
+      (await this._classify(item))
+        .thenOnSuccess((classification) => this._extract(item, classification))
+        .thenOnSuccess((candidates) => this._processCandidates(item, candidates, preconditions))
+    );
   }
 
   /** {@inheritDoc IMemoryIngestOrchestrator.ingestBatch} */
@@ -344,7 +359,8 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
    */
   private async _processCandidates(
     item: IIngestItem,
-    candidates: ReadonlyArray<ICandidateRecord>
+    candidates: ReadonlyArray<ICandidateRecord>,
+    preconditions: KeyedPreconditions
   ): Promise<Result<IIngestItemResult>> {
     const opened: Result<IMemoryEntrySnapshot> = this._store.openEntrySnapshot();
     if (opened.isFailure()) {
@@ -357,7 +373,7 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     } finally {
       snapshot.release();
     }
-    return planned.thenOnSuccess(async ({ plans, edges, preconditions }) => {
+    return planned.thenOnSuccess(async ({ plans, edges }) => {
       // Stage 6: load-with-provenance, in extraction order. `written` carries the seq this pass left
       // at each entity, so a later merge into an entity an earlier candidate just wrote expects that
       // write rather than the snapshot's — the pass's own writes are not conflicts.
@@ -390,12 +406,6 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     if (scopable.isFailure()) {
       return fail(`ingest '${item.id}': ${scopable.message}`);
     }
-    const preconditionsResult: Result<ReadonlyMap<string, IIngestWriteExpectation>> =
-      this._keyPreconditions(item, snapshot);
-    if (preconditionsResult.isFailure()) {
-      return fail(preconditionsResult.message);
-    }
-    const preconditions: ReadonlyMap<string, IIngestWriteExpectation> = preconditionsResult.value;
 
     // Stage 3b + 4: validate each body and resolve a verdict/plan.
     const plans: CandidatePlan[] = [];
@@ -416,80 +426,105 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     );
     return (
       await this._relate(item, writablePlans, MemoryIngestOrchestrator._collapseRedirects(plans), snapshot)
-    ).onSuccess((edges) => succeed({ plans, edges, preconditions }));
+    ).onSuccess((edges) => succeed({ plans, edges }));
   }
 
   /**
-   * Refuse, before stage 1, an item whose preconditions name one address twice or carry an
-   * `expected` the store would refuse. Checked up front so a malformed entry cannot hide behind
-   * being unused.
+   * Before stage 1: check the item's preconditions and key each by the write address it guards.
+   * Refuses a list that is not an array, an entry whose `target` is not a scope-qualified address or
+   * whose `expected` is not a non-negative integer `seq` or `'absent'` (the store's own rule,
+   * {@link validateExpectation}), an address none of this orchestrator's codecs produces, and two
+   * entries that land on one write address. Checked up front so a malformed or misdirected entry
+   * cannot hide behind being unused, and so nothing runs — no host hook, no write — for a refused item.
    */
-  private static _checkExpectations(item: IIngestItem): Result<true> {
-    const seen: Set<string> = new Set<string>();
-    return mapResults(
-      (item.expected ?? []).map((pre) => {
-        const where: string = MemoryIngestOrchestrator._formatTarget(pre.target);
-        const value: MemoryWriteExpectation = pre.expected;
-        if (value !== 'absent' && !(Number.isSafeInteger(value) && value >= 0)) {
+  private _keyPreconditions(item: IIngestItem): Result<KeyedPreconditions> {
+    const keyed: Map<string, IIngestWriteExpectation> = new Map<string, IIngestWriteExpectation>();
+    return Converters.arrayOf(ingestWriteExpectationShape)
+      .convert(item.expected ?? [])
+      .withErrorFormat((msg) => `ingest '${item.id}': expected: ${msg}`)
+      .onSuccess((entries) =>
+        mapResults(entries.map((pre) => this._keyPrecondition(item, pre, keyed))).onSuccess(() =>
+          succeed<KeyedPreconditions>(keyed)
+        )
+      );
+  }
+
+  /** Check one precondition and file it under its write address, refusing a second entry there. */
+  private _keyPrecondition(
+    item: IIngestItem,
+    pre: IIngestWriteExpectation,
+    keyed: Map<string, IIngestWriteExpectation>
+  ): Result<true> {
+    const where: string = MemoryIngestOrchestrator._formatTarget(pre.target);
+    return validateExpectation(pre.expected, `ingest '${item.id}': expected for '${where}'`, true)
+      .onSuccess(() =>
+        this._writeAddressOf(pre.target).withErrorFormat((msg) => `ingest '${item.id}': expected: ${msg}`)
+      )
+      .onSuccess((address) => {
+        const key: string = edgeTargetKey(address);
+        const prior: IIngestWriteExpectation | undefined = keyed.get(key);
+        if (prior !== undefined) {
+          const priorWhere: string = MemoryIngestOrchestrator._formatTarget(prior.target);
           return fail<true>(
-            `ingest '${item.id}': expected for '${where}' must be a non-negative integer seq or 'absent' ` +
-              `(got ${formatValueForMessage(value)})`
+            priorWhere === where
+              ? `ingest '${item.id}': expected names '${where}' more than once`
+              : `ingest '${item.id}': expected names '${priorWhere}' and '${where}', which both address ` +
+                  `'${MemoryIngestOrchestrator._formatTarget(address)}'`
           );
         }
-        const key: string = edgeTargetKey(pre.target);
-        if (seen.has(key)) {
-          return fail<true>(`ingest '${item.id}': expected names '${where}' more than once`);
-        }
-        seen.add(key);
+        keyed.set(key, pre);
         return succeed(true);
-      })
-    ).onSuccess(() => succeed(true));
+      });
   }
 
   /**
-   * Key each precondition by the write address it guards. An entry naming a stored version of a
-   * versioned kind guards that entity's write address `(scope, idStem)`, since every write to the
-   * entity goes there; any other entry is used as named. The snapshot only finds the entity a
-   * version belongs to — nothing is checked against it. Two entries that land on one address fail
-   * the item.
+   * The write address `target` names, found by codec alone (no store read): an entity address any
+   * registered codec produces is its own write address; the address of a version of a versioned kind
+   * — the address {@link scopedAddressOf} gives a stored version, whether or not that version exists
+   * — is its entity's write address. An address no codec produces fails.
    */
-  private _keyPreconditions(
-    item: IIngestItem,
-    snapshot: IMemoryEntrySnapshot
-  ): Result<ReadonlyMap<string, IIngestWriteExpectation>> {
-    const keyed: Map<string, IIngestWriteExpectation> = new Map<string, IIngestWriteExpectation>();
-    return mapResults(
-      (item.expected ?? []).map((pre) =>
-        this._writeAddressOf(pre.target, snapshot).onSuccess((address) => {
-          const key: string = edgeTargetKey(address);
-          const prior: IIngestWriteExpectation | undefined = keyed.get(key);
-          if (prior !== undefined) {
-            return fail<true>(
-              `ingest '${item.id}': expected names '${MemoryIngestOrchestrator._formatTarget(
-                prior.target
-              )}' and '${MemoryIngestOrchestrator._formatTarget(
-                pre.target
-              )}', which both address '${MemoryIngestOrchestrator._formatTarget(address)}'`
-            );
-          }
-          keyed.set(key, pre);
-          return succeed(true);
-        })
-      )
-    ).onSuccess(() => succeed(keyed));
+  private _writeAddressOf(target: IEdgeTarget): Result<IEdgeTarget> {
+    const codecs: ReadonlyArray<IIdentityCodec> = [
+      ...this._codecs.values(),
+      ...(this._defaultCodec !== undefined ? [this._defaultCodec] : [])
+    ];
+    for (const codec of codecs) {
+      const address: IIdentityCodecResult | undefined = MemoryIngestOrchestrator._codecWriteAddress(
+        codec,
+        target
+      );
+      if (address !== undefined) {
+        return Convert.memoryId
+          .convert(address.idStem)
+          .onSuccess((id) => succeed<IEdgeTarget>({ scope: address.scope, id }));
+      }
+    }
+    return fail(
+      `'${MemoryIngestOrchestrator._formatTarget(target)}' is not an address any registered identity codec produces`
+    );
   }
 
-  /** The address a write to `target`'s record goes to: the entity's, for a stored version. */
-  private _writeAddressOf(target: IEdgeTarget, snapshot: IMemoryEntrySnapshot): Result<IEdgeTarget> {
-    const entry: IIndexedMemoryEntry | undefined = snapshot.get(target);
-    const addr: IIdentityCodecResult | undefined =
-      entry === undefined
-        ? undefined
-        : this._resolveAddress(entry.envelope.entityId, entry.envelope.kind).orDefault();
-    if (addr === undefined || !addr.isVersioned) {
-      return succeed(target);
+  /** `target`'s write address under `codec`, or `undefined` when `codec` does not produce it. */
+  private static _codecWriteAddress(codec: IIdentityCodec, target: IEdgeTarget): IIdentityCodecResult | undefined {
+    const isTarget = (addr: IIdentityCodecResult): boolean =>
+      addr.scope === target.scope && addr.idStem === target.id;
+    // An entity address: the stem is the entity id itself (knowledge, a temporal entity), or decodes
+    // to an entity id that encodes back to this address (an escaping codec such as MTM's).
+    const entity: IIdentityCodecResult | undefined = [
+      Convert.entityId.convert(target.id).onSuccess((entityId) => codec.encode(entityId)),
+      codec.decode(target.scope, target.id).onSuccess((entityId) => codec.encode(entityId))
+    ]
+      .map((r) => r.orDefault())
+      .find((addr): addr is IIdentityCodecResult => addr !== undefined && isTarget(addr));
+    if (entity !== undefined || !isTemporalIdentityCodec(codec)) {
+      return entity;
     }
-    return Convert.memoryId.convert(addr.idStem).onSuccess((id) => succeed({ scope: addr.scope, id }));
+    // A version address: the codec's own round-trip check, then the entity it belongs to.
+    return codec
+      .verifyRoundTrip(target.scope, target.id)
+      .onSuccess(() => codec.decodeVersion(target.scope, target.id))
+      .onSuccess((version) => codec.encode(version.entityId))
+      .orDefault();
   }
 
   /** Stage 3b + 4 for one candidate: validate body, resolve address, resolve verdict. */
@@ -1024,7 +1059,7 @@ export class MemoryIngestOrchestrator implements IMemoryIngestOrchestrator {
     plan: CandidatePlan,
     allEdges: ReadonlyArray<ICandidateEdge>,
     written: Map<string, number>,
-    preconditions: ReadonlyMap<string, IIngestWriteExpectation>
+    preconditions: KeyedPreconditions
   ): Promise<Result<IIngestedRecordResult>> {
     if (plan.kind === 'neighbour-conflict') {
       // No write and no verdict: a neighbour the resolver would have judged moved under it. The

@@ -464,6 +464,33 @@ describe('ingest preconditions (IIngestItem.expected)', () => {
         );
       });
 
+      test('a version address the caller read, then a retraction, conflicts with absent', async () => {
+        const h = harness();
+        const { v2, scope } = await seedFact(h);
+        const versionAddress: IEdgeTarget = kt(v2.envelope.id, scope);
+        const orch = orchestrator({
+          h,
+          kind: factKind,
+          extract: async () => {
+            (await h.store.delete(factKind, 'f1' as EntityId)).orThrow();
+            return [candidate(factKind, 'f1', 'apple tart')];
+          }
+        });
+        expect(await orch.ingestItem(item([pre(versionAddress, v2.envelope.seq)]))).toSucceedAndSatisfy(
+          (r: IIngestItemResult) => {
+            expect(r.records[0].disposition).toBe('conflict');
+            expect(r.records[0].conflict).toEqual({
+              code: 'conflict',
+              cause: 'caller-expected',
+              target: versionAddress,
+              expected: v2.envelope.seq,
+              current: 'absent'
+            });
+          }
+        );
+        expect(await bodyOf(h.store, factKind, 'f1')).toBeUndefined();
+      });
+
       test('a version address and its entity address in one item are refused as one address', async () => {
         const h = harness();
         const { v2, scope } = await seedFact(h);
@@ -543,10 +570,80 @@ describe('ingest preconditions (IIngestItem.expected)', () => {
         expect(r.records[0].disposition).toBe('conflict');
         expect(r.records[0].conflict?.cause).toBe('neighbour-moved');
       });
+      expect(await bodyOf(h.store, noteKind, 'doc-b')).toBeUndefined();
     });
   });
 
   describe('the item’s own writes', () => {
+    /** The harness store, with a hook that runs after each successful `put` the orchestrator makes. */
+    function hooked(h: IHarness, afterPut: (n: number) => Promise<void>): IHarness {
+      let n: number = 0;
+      const store = new Proxy(h.store, {
+        get(target: FileTreeMemoryStore, prop: string | symbol, receiver: unknown): unknown {
+          if (prop === 'put') {
+            return async (...args: Parameters<FileTreeMemoryStore['put']>) => {
+              const result = await target.put(...args);
+              await afterPut(++n);
+              return result;
+            };
+          }
+          const value: unknown = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        }
+      });
+      return { store, vectorIndex: h.vectorIndex };
+    }
+
+    test('a concurrent write between the item’s two writes to a guarded address wins', async () => {
+      const h = harness();
+      const read = await put(h.store, noteKind, 'doc-a', 'claim');
+      let concurrent: number = -1;
+      let firstWrite: number = -1;
+      const wrapped = hooked(h, async (n) => {
+        if (n === 1) {
+          firstWrite = (await h.store.get(noteKind, 'doc-a' as EntityId)).orThrow()?.envelope.seq ?? -1;
+          concurrent = await put(h.store, noteKind, 'doc-a', 'concurrent retraction');
+        }
+      });
+      const orch = orchestrator({
+        h: wrapped,
+        extract: async () => [candidate(noteKind, 'doc-a', 'claim v2'), candidate(noteKind, 'doc-a', 'claim v3')]
+      });
+      expect(await orch.ingestItem(item([pre(kt('doc-a'), read)]))).toSucceedAndSatisfy(
+        (r: IIngestItemResult) => {
+          expect(r.records.map((rec) => rec.disposition)).toEqual(['written', 'conflict']);
+          // The second write expected the seq the item's own first write left, not the caller's.
+          expect(r.records[1].conflict).toEqual({
+            code: 'conflict',
+            cause: 'caller-expected',
+            target: kt('doc-a'),
+            expected: firstWrite,
+            current: concurrent
+          });
+        }
+      );
+      expect(await bodyOf(h.store, noteKind, 'doc-a')).toBe('concurrent retraction');
+    });
+
+    test('when the first write conflicts, the second still expects the caller’s value', async () => {
+      const h = harness();
+      const read = await put(h.store, noteKind, 'doc-a', 'claim');
+      const now = await put(h.store, noteKind, 'doc-a', 'claim, retracted');
+      const orch = orchestrator({
+        h,
+        extract: async () => [candidate(noteKind, 'doc-a', 'claim v2'), candidate(noteKind, 'doc-a', 'claim v3')]
+      });
+      expect(await orch.ingestItem(item([pre(kt('doc-a'), read)]))).toSucceedAndSatisfy(
+        (r: IIngestItemResult) => {
+          expect(r.records.map((rec) => rec.disposition)).toEqual(['conflict', 'conflict']);
+          for (const rec of r.records) {
+            expect(rec.conflict).toMatchObject({ cause: 'caller-expected', expected: read, current: now });
+          }
+        }
+      );
+      expect(await bodyOf(h.store, noteKind, 'doc-a')).toBe('claim, retracted');
+    });
+
     test('two merges into one guarded target both merge', async () => {
       const h = harness();
       const read = await put(h.store, noteKind, 'doc-a', 'apple pie');
@@ -604,13 +701,67 @@ describe('ingest preconditions (IIngestItem.expected)', () => {
       expect(calls()).toBe(0);
     });
 
-    test.each([[-1], [1.5], [Number.NaN], ['nope']])('a malformed expected (%p)', async (bad) => {
+    test.each([[-1], [1.5], [Number.NaN]])('an out-of-range expected (%p)', async (bad) => {
       const h = harness();
       const { orch, calls } = counting(h);
-      expect(
-        await orch.ingestItem(item([pre(kt('doc-a'), bad as unknown as MemoryWriteExpectation)]))
-      ).toFailWith(/expected for 'knowledge\/doc-a' must be a non-negative integer seq or 'absent'/);
+      expect(await orch.ingestItem(item([pre(kt('doc-a'), bad)]))).toFailWith(
+        /expected for 'knowledge\/doc-a': expected must be a non-negative integer seq or 'absent'/
+      );
       expect(calls()).toBe(0);
+    });
+
+    test.each([
+      ['a non-number, non-absent expected', [{ target: kt('doc-a'), expected: 'nope' }]],
+      ['a numeric string expected', [{ target: kt('doc-a'), expected: '3' }]],
+      ['a target with no scope', [{ target: { id: 'doc-a' }, expected: 'absent' }]],
+      ['a target that is not an object', [{ target: 'knowledge/doc-a', expected: 'absent' }]],
+      ['a list that is not an array', { target: kt('doc-a'), expected: 'absent' }],
+      ['a list that is a string', 'doc-a']
+    ])('%s', async (__label, bad) => {
+      const h = harness();
+      const { orch, calls } = counting(h);
+      const malformed: IIngestItem = {
+        id: 'item',
+        content: 'x',
+        expected: bad as unknown as ReadonlyArray<IIngestWriteExpectation>
+      };
+      expect(await orch.ingestItem(malformed)).toFailWith(/ingest 'item': expected/);
+      expect(calls()).toBe(0);
+    });
+
+    test('an address no registered codec produces', async () => {
+      const h = harness();
+      const { orch, calls } = counting(h);
+      expect(await orch.ingestItem(item([pre(kt('doc-a', 'nowhere/at/all'), 'absent')]))).toFailWith(
+        /'nowhere\/at\/all\/doc-a' is not an address any registered identity codec produces/
+      );
+      expect(calls()).toBe(0);
+    });
+
+    test('a version address and its entity address, even for a version that never existed', async () => {
+      const h = harness();
+      const { orch, calls } = counting(h);
+      const scope: string = h.store.resolveIdentity(factKind, 'f1' as EntityId).orThrow().scope;
+      expect(
+        await orch.ingestItem(item([pre(kt('f1', scope), 'absent'), pre(kt('f1-v999', scope), 'absent')]))
+      ).toFailWith(/expected names 'facts\/entities\/f1\/f1' and 'facts\/entities\/f1\/f1-v999'/);
+      expect(calls()).toBe(0);
+    });
+  });
+
+  test("addresses are recognized through the orchestrator's default codec", async () => {
+    const h = harness();
+    const read = await put(h.store, noteKind, 'doc-a', 'claim');
+    const orch = MemoryIngestOrchestrator.create({
+      store: h.store,
+      registry: registry(),
+      defaultCodec: new KnowledgeIdentityCodec(),
+      classifier: { classify: () => Promise.resolve(succeed({ kind: noteKind })) },
+      extractor: { extract: () => Promise.resolve(succeed([candidate(noteKind, 'doc-a', 'claim v2')])) },
+      relationExtractor: { relate: () => Promise.resolve(succeed([])) }
+    }).orThrow();
+    expect(await orch.ingestItem(item([pre(kt('doc-a'), read)]))).toSucceedAndSatisfy((r: IIngestItemResult) => {
+      expect(r.records[0].disposition).toBe('written');
     });
   });
 
