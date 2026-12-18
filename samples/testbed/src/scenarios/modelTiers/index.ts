@@ -60,7 +60,7 @@ const IMAGE_PROMPT: string = 'A single red circle on a white background.';
 
 /**
  * Thinking efforts probed on every tier of the rotated providers. `'none'` is the value most
- * likely to be refused (the 2026-09 rotation's `gpt-6-astra` documents no off level); `'low'` is
+ * likely to be refused (the frontier tier's `gpt-6.3-astra` documents no off level); `'low'` is
  * the control that shows thinking itself is accepted.
  */
 const THINKING_PROBE_EFFORTS: ReadonlyArray<CanaryThinkingEffort> = ['none', 'low'];
@@ -82,9 +82,11 @@ const ANTHROPIC_TEMPERATURE_PROBES: ReadonlyArray<ICanaryTemperatureProbe> = [
  * is `'none'`. `gpt-6-luna` (base) has a `'none'` effort but defaults to `medium`; it is on
  * `samplingParamsRejectedWithThinkingModelPrefixes`, so a temperature with effort `'none'` answers,
  * its default, 1, answers with no effort and beside an effort (live, 2026-11-11), and 0.3 beside an
- * effort or with no effort is refused before the wire. `gpt-6.1-sol` and `gpt-6-astra` have no `'none'`: they accept
- * their default, 1, with and without an effort (live, 2026-11-10;
- * `samplingParamsAcceptedTemperature`), and the library refuses any other value before the wire.
+ * effort or with no effort is refused before the wire. `gpt-6.2-sol` and `gpt-6.3-astra` have no
+ * `'none'`: the library sends their default, 1, with and without an effort
+ * (`samplingParamsAcceptedTemperature`, live on their predecessors `gpt-6.1-sol` and `gpt-6-astra`,
+ * 2026-11-10, and unverified on these two until this canary runs), and refuses any other value
+ * before the wire.
  *
  * One luna row still sends 0.3 beside effort `low` raw, past the library's gate, and expects the
  * provider's own rejection: it keeps the rule the local refusal stands in for visible, and fails if
@@ -104,9 +106,9 @@ const OPENAI_TEMPERATURE_PROBES: ReadonlyArray<ICanaryTemperatureProbe> = [
     expect: 'expected-reject',
     rejectPattern: /only the default \(1\) value is supported/i
   },
-  { temperature: 1, models: ['gpt-6.1-sol', 'gpt-6-astra'], expect: 'accepted' },
-  { temperature: 1, effort: 'low', models: ['gpt-6.1-sol', 'gpt-6-astra'], expect: 'accepted' },
-  { temperature: 0.3, models: ['gpt-6.1-sol', 'gpt-6-astra'], expect: 'refused-locally' }
+  { temperature: 1, models: ['gpt-6.2-sol', 'gpt-6.3-astra'], expect: 'accepted' },
+  { temperature: 1, effort: 'low', models: ['gpt-6.2-sol', 'gpt-6.3-astra'], expect: 'accepted' },
+  { temperature: 0.3, models: ['gpt-6.2-sol', 'gpt-6.3-astra'], expect: 'refused-locally' }
 ];
 
 /**
@@ -378,14 +380,14 @@ function makeTierScenario(params: ITierScenarioParams): IScenario {
 
 /**
  * OpenAI model-tier canary — exercises `base` / `advanced` / `frontier` (all three tiers now resolve
- * to the gpt-6 line: gpt-6-luna / gpt-6.1-sol / gpt-6-astra) plus the `image` tier resolution (`gpt-image-2.5-sunburst`). The
+ * to the gpt-6 line: gpt-6-luna / gpt-6.2-sol / gpt-6.3-astra) plus the `image` tier resolution (`gpt-image-2.5-sunburst`). The
  * gpt-6 family works on chat completions, so the frontier tier needs no Responses-only routing
  * (the earlier `gpt-5.5-pro` remains reachable via `modelOverride` and still routes via
  * `responsesOnlyModelPrefixes`). Each tier is also probed with thinking effort `none` and `low`,
  * and the image tier gets one live generation. Temperature probes: on `gpt-6-luna`, 0.3 with
  * effort `none` and 1 with no effort or beside effort `low` answer, 0.3 with no effort or beside
  * effort `low` is `refused-locally`, and 0.3 beside effort `low` sent raw is an `expected-reject` (the provider's
- * own 400); on `gpt-6.1-sol` and `gpt-6-astra`, `temperature: 1` answers with and without effort
+ * own 400); on `gpt-6.2-sol` and `gpt-6.3-astra`, `temperature: 1` answers with and without effort
  * `low` and `0.3` is `refused-locally`. Max-output probes
  * send each tier its recorded `resolveMaxOutputTokens` limit, which must be accepted. `image` is a
  * flagged access risk: a
@@ -398,10 +400,10 @@ export const openaiModelTiersScenario: IScenario = makeTierScenario({
   title: 'OpenAI Model Tiers',
   description:
     'Resolves and (with OPENAI_API_KEY) live-canaries the OpenAI base/advanced/frontier tiers ' +
-    '(gpt-6-luna / gpt-6.1-sol / gpt-6-astra), probes each with thinking effort none and low (and none with onUnsupported fail), ' +
+    '(gpt-6-luna / gpt-6.2-sol / gpt-6.3-astra), probes each with thinking effort none and low (and none with onUnsupported fail), ' +
     'probes temperature (gpt-6-luna: 0.3 accepted with effort none, 1 accepted with and without effort low, 0.3 refused ' +
-    'locally with no effort or beside effort low, and 0.3 beside effort low sent raw for the provider 400; gpt-6.1-sol / ' +
-    'gpt-6-astra: 1 accepted with and without effort low, 0.3 refused locally), sends each tier its recorded max output tokens, and ' +
+    'locally with no effort or beside effort low, and 0.3 beside effort low sent raw for the provider 400; gpt-6.2-sol / ' +
+    'gpt-6.3-astra: 1 accepted with and without effort low, 0.3 refused locally), sends each tier its recorded max output tokens, and ' +
     'fires one live image generation (gpt-image-2.5-sunburst, quality low). Logs each alias -> ' +
     'concrete id. The image may be access-gated — reported BLOCKED, not failed. Web-runnable.',
   tags: ['openai'],
@@ -484,13 +486,12 @@ export const anthropicModelTiersScenario: IScenario = makeTierScenario({
 
 /**
  * Gemini model-tier canary — exercises `base` / `advanced` and a `frontier` request that cascades
- * to the `advanced` (pro) id, `gemini-4-argon`, plus the `image` tier (`@google-gemini:flash-image` →
+ * to the `advanced` (pro) id, `gemini-4-carbon`, plus the `image` tier (`@google-gemini:flash-image` →
  * `gemini-nano-banana-2.1`), which gets one live generation. Each tier and the `modelOverride`-only
  * `@google-gemini:flash-lite` alias is probed with thinking effort `none`, `low` and `high`.
- * `gemini-3.8-flash` (base) stays on the `thinkingBudget` wire and turns thinking off with budget 0,
- * so `'none'` sends it and `none+fail` answers. `gemini-3.5-flash-lite` and `gemini-4-argon` are sent
- * `thinkingLevel`: `'none'` is `minimal` on flash-lite (and `none+fail` answers); Argon cannot turn
- * thinking off, so `'none'` degrades to `low` there and `none+fail` is refused locally, and its raw
+ * Every completion target is sent `thinkingLevel`. `gemini-helium` (base) and `gemini-3.5-flash-lite`
+ * take `'none'` as `minimal` (and `none+fail` answers); `gemini-4-carbon` cannot turn thinking off,
+ * so `'none'` degrades to `low` there and `none+fail` is refused locally, and its raw
  * row sends `thinkingLevel: 'minimal'`, which it must reject. Each level model also gets one
  * explicit-level row sending its lowest declared level verbatim, which must be accepted. Max-output
  * probes send each tier and flash-lite its recorded `resolveMaxOutputTokens` limit. Requires
@@ -502,9 +503,9 @@ export const geminiModelTiersScenario: IScenario = makeTierScenario({
   title: 'Gemini Model Tiers',
   description:
     'Resolves and (with GEMINI_API_KEY/GOOGLE_API_KEY) live-canaries the Gemini base/advanced tiers ' +
-    'plus a frontier request that cascades to the advanced (gemini-4-argon) id, probes each with thinking ' +
-    'effort none, low and high (thinkingLevel on flash-lite and argon, where none is minimal on flash-lite ' +
-    'and degrades to low on argon; none with onUnsupported fail is refused locally on argon, and a raw ' +
+    'plus a frontier request that cascades to the advanced (gemini-4-carbon) id, probes each with thinking ' +
+    'effort none, low and high (thinkingLevel everywhere: none is minimal on helium and flash-lite ' +
+    'and degrades to low on carbon; none with onUnsupported fail is refused locally on carbon, and a raw ' +
     'minimal row must be rejected there), sends each level model its lowest level explicitly, ' +
     'live-canaries @google-gemini:flash-lite, sends each its recorded max output tokens, and resolves the ' +
     'image tier (gemini-nano-banana-2.1) with one live generation. Logs each alias -> concrete id. The ' +

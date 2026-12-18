@@ -23,8 +23,8 @@ fgv-stable token (`flash`, `pro`, `flash-image`, `embedding`, …) that outlives
 
 ```typescript
 // Registered today (each provider descriptor's `aliases` map):
-'@google-gemini:flash'  ->  'gemini-3.8-flash'   // fgv alias → concrete id
-'@openai:flagship'      ->  'gpt-6.1-sol'
+'@google-gemini:flash'  ->  'gemini-helium'      // fgv alias → concrete id
+'@openai:flagship'      ->  'gpt-6.2-sol'
 '@anthropic:opus'       ->  'claude-opus-5-5'
 
 // When an RHS is itself a provider-native undated alias rather than a dated snapshot, resolution
@@ -119,7 +119,7 @@ A tier request walks an **ordered fallback list** and takes the first key presen
 | `base` | `base` | always present |
 
 This is why a provider only needs to declare the tiers it actually differentiates. OpenAI wires all
-three tiers (`frontier` → `gpt-6-astra`, which works on chat completions); Anthropic and Gemini omit
+three tiers (`frontier` → `gpt-6.3-astra`, which works on chat completions); Anthropic and Gemini omit
 `frontier`, so a `frontier` request cascades to their `advanced` model (opus / pro). (An earlier
 frontier target `gpt-5.5-pro` is Responses-API-only; it remains reachable via `modelOverride` and is
 routed to the Responses API via `responsesOnlyModelPrefixes`.)
@@ -147,9 +147,9 @@ there is no 2-D selection and no competition between the axes.
 
 | slot | OpenAI | Anthropic | Gemini |
 |---|---|---|---|
-| `base` | `@openai:mini` → `gpt-6-luna` | `@anthropic:sonnet` → `claude-sonnet-5-5` | `@google-gemini:flash` → `gemini-3.8-flash` |
-| `advanced` | `@openai:flagship` → `gpt-6.1-sol` | `@anthropic:opus` → `claude-opus-5-5` | `@google-gemini:pro` → `gemini-4-argon` |
-| `frontier` | `@openai:pro` → `gpt-6-astra` | *(unset → advanced/opus)* | *(unset → advanced/pro)* |
+| `base` | `@openai:mini` → `gpt-6-luna` | `@anthropic:sonnet` → `claude-sonnet-5-5` | `@google-gemini:flash` → `gemini-helium` |
+| `advanced` | `@openai:flagship` → `gpt-6.2-sol` | `@anthropic:opus` → `claude-opus-5-5` | `@google-gemini:pro` → `gemini-4-carbon` |
+| `frontier` | `@openai:pro` → `gpt-6.3-astra` | *(unset → advanced/opus)* | *(unset → advanced/pro)* |
 
 **What moving to these targets changed for callers (2026-11).** Anthropic's base tier
 (`claude-sonnet-5-5`) sends structured output as `output_config.format` rather than a forced tool,
@@ -158,6 +158,16 @@ to the model and conversation (edit history and a replayed block can 400), and t
 only with its own value, `thinking: { type: 'between_tools' }` (see below). `@anthropic:haiku` (`claude-haiku-5-5`) thinks by default and counts the same text as
 ~30% more tokens than Haiku 4.5. The OpenAI advanced tier (`gpt-6.1-sol`) has no `'none'` effort.
 
+**What the 2026-12 rotation changed for callers.** OpenAI's advanced tier moved to `gpt-6.2-sol` and
+its frontier tier to `gpt-6.3-astra`; neither has a `'none'` effort, and both are on the effort-blind
+temperature list (`1` is let through on the descriptor-wide value, unverified live for these two).
+Gemini's advanced tier moved to `gemini-4-carbon`, because Google routes `gemini-4-argon` to Carbon
+for existing projects and refuses it for new ones since 2026-12-15; Carbon is not on Gemini's Free
+tier. Gemini's base tier moved from `gemini-3.8-flash` (budget wire, off with budget 0) to
+`gemini-helium` (level wire, `minimal` / `low` / `medium` / `high`): a generic `'none'` now sends
+`thinkingLevel: 'minimal'`, which Google describes as likely, not certain, to skip thinking, and an
+explicit `thinkingBudget` is deprecated there.
+
 **Per-model rules ai-assist now enforces.**
 
 - A generic `thinking: { effort: 'none' }` means thinking off on every Anthropic model: it sends
@@ -165,7 +175,8 @@ only with its own value, `thinking: { type: 'between_tools' }` (see below). `@an
   `claude-opus-5`, `claude-haiku-5-5`), no `thinking` field to an older model (already off), and
   `'low'` — or a refusal under `onUnsupported: 'fail'` — to a model that cannot turn thinking off
   (`claude-opus-5-5`, Fable and Mythos 5.x, `claude-mythos-preview`; declared in
-  `thinkingRequiredModelPrefixes`, alongside `gpt-6-astra`, `gpt-6.1-sol`, Gemini 4 and the Gemini
+  `thinkingRequiredModelPrefixes`, alongside `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-sol`, `gpt-6.3-astra`,
+  Gemini 4 and the Gemini
   Pro ids).
 - **`claude-sonnet-5-5` (`@anthropic:sonnet`, the base tier) turns thinking off with `between_tools`.**
   It rejects `disabled`, and its own off value is declared as data:
@@ -178,20 +189,21 @@ only with its own value, `thinking: { type: 'between_tools' }` (see below). `@an
   between tool calls still come back as `thinking` blocks**. A generic `'none'` never sends an
   effort beside it; an explicit `'other'` block or caller-built `otherParams` can, and Anthropic
   rejects `between_tools` (and `disabled`) above `high` (`between_tools` 400s at `xhigh` and `max`).
-- **Gemini 4 and the 3.x Flash-Lite / 3.6 Flash lines are sent `thinkingLevel`, not
+- **Gemini 4, Gemini Helium and the 3.x Flash-Lite / 3.6 Flash lines are sent `thinkingLevel`, not
   `thinkingBudget`.** `IAiProviderDescriptor.geminiThinkingLevels` declares each such model and the
   levels it accepts (read through `AiAssist.resolveGeminiThinkingLevels`): `gemini-4-argon` and
-  `gemini-4-carbon` take `low` / `medium` / `high`; `gemini-3.5-flash-lite` and `gemini-3.6-flash`
-  also take `minimal`. A generic effort maps 1:1 there, and `'none'` becomes `minimal` (Google: "Matches
+  `gemini-4-carbon` take `low` / `medium` / `high`; `gemini-helium`, `gemini-3.5-flash-lite` and
+  `gemini-3.6-flash` also take `minimal` (Helium's `xhigh` is not declared: `GeminiThinkingLevel` has
+  no such value). A generic effort maps 1:1 there, and `'none'` becomes `minimal` (Google: "Matches
   the 'no thinking' setting for most queries", not a guarantee). Gemini 4 cannot turn thinking off,
   so it is on `thinkingRequiredModelPrefixes`: `'none'` is sent as `low`, or refused naming that
   lowest level under `onUnsupported: 'fail'`. An effort a model does not list is refused before the
   wire. Every other Gemini model keeps the `thinkingBudget` wire exactly as before.
-- **`@google-gemini:pro` (the advanced tier, and the frontier cascade) is `gemini-4-argon`.** For
-  alias users this means levels instead of budgets, thinking always on, and a deprecated
-  `thinkingBudget` if one is sent explicitly (Google maps a lone budget to the nearest level with a
-  warning). Argon ignores `temperature` ("If provided, sampling parameters are ignored"); ai-assist
-  still sends a caller's value.
+- **`@google-gemini:pro` (the advanced tier, and the frontier cascade) is `gemini-4-carbon`** (it was
+  `gemini-4-argon`, which Google now routes to Carbon). For alias users this means levels instead of
+  budgets, thinking always on, and a deprecated `thinkingBudget` if one is sent explicitly (Google
+  maps a lone budget to the nearest level with a warning). Carbon ignores `temperature` ("If
+  provided, they are ignored"); ai-assist still sends a caller's value.
 - **Explicit Gemini blocks.** `{ provider: 'google', config: { thinkingLevel } }` is validated
   (`AiAssist.geminiThinkingLevel`) and, on a model with a level declaration, must be one of its
   levels; elsewhere it is sent verbatim. `thinkingLevel` and `thinkingBudget` in one block are
@@ -203,10 +215,11 @@ only with its own value, `thinking: { type: 'between_tools' }` (see below). `@an
   `high` only) has its own rule, longer than `gemini-3.1-flash-lite`'s, so it never inherits the
   shorter rule's `low` / `medium`. A dated snapshot or `-preview` of a listed id takes that id's rule;
   a new variant with a different level set needs its own longer rule.
-- **`gemini-4-argon`'s recorded output limit is 32,768**, the most a single non-streaming
-  `generateContent` request returns (its page's 65,536 is the streaming / default-synchronous figure,
-  and beyond that needs long decode, which ai-assist does not run).
-- **`gemini-3.8-flash` (`@google-gemini:flash`, the base tier) turns thinking off with budget 0.** A
+- **`gemini-4-carbon`'s (and `gemini-4-argon`'s) recorded output limit is 32,768**, the most a single
+  non-streaming `generateContent` request returns (65,536 is the streaming / SDK figure, and beyond
+  that needs long decode, which ai-assist does not run). `gemini-helium` returns up to 65,536 on both
+  paths and records that.
+- **`gemini-3.8-flash` (the base tier until 2026-12) turns thinking off with budget 0.** A
   live budget-0 request (2026-11-10) came back with no `thoughtsTokenCount` in `usageMetadata`, so
   it is not listed, although Google's level table names no level below `low` for it: a generic
   `'none'` sends `thinkingBudget: 0`, and `onUnsupported: 'fail'` has nothing to refuse. The list
@@ -219,12 +232,12 @@ only with its own value, `thinking: { type: 'between_tools' }` (see below). `@an
   on the completion, streaming and client-tool paths. On Anthropic (every Claude 5.x model,
   `claude-mythos-preview`, `claude-opus-4-8`, `claude-opus-4-7`) only a non-default value is refused:
   `samplingParamsAcceptedTemperature: 1` lets Anthropic's default through, with or without thinking,
-  as the provider does on the pinned API version. OpenAI (`gpt-6-astra`, `gpt-6.1-sol`) declares the
-  same `1`: both accepted `temperature: 1` live with thinking on (2026-11-10), so `1` is sent with or
+  as the provider does on the pinned API version. OpenAI (`gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-sol`,
+  `gpt-6.3-astra`) declares the same `1`: the first two accepted `temperature: 1` live with thinking on
+  (2026-11-10), and the 2026-12 targets inherit it unverified, so `1` is sent with or
   without an effort and any other value is refused with the same message, with or without an effort
   ("does not accept a non-default temperature (x): remove temperature, or send 1"; never "disable
-  thinking", which these models' rule does not depend on). The value is descriptor-wide; OpenAI's
-  list is exactly those two models. `AiAssist.rejectsSamplingParams` answers the
+  thinking", which these models' rule does not depend on). The value is descriptor-wide. `AiAssist.rejectsSamplingParams` answers the
   question for a concrete id.
 - **`samplingParamsRejectedWithThinkingModelPrefixes` restricts `temperature` only while the model
   reasons.** A listed model reasons by default and, with thinking on, rejects every `temperature`
@@ -244,15 +257,15 @@ only with its own value, `thinking: { type: 'between_tools' }` (see below). `@an
   `'none'` would turn thinking off (not on a thinking-required model, nor a Gemini level model). Luna is
   deliberately **not** on `samplingParamsRejectedModelPrefixes`, which is effort-blind and would
   refuse the documented `0.3` + `'none'`. `AiAssist.rejectsSamplingParamsWithThinking` answers the
-  question for a concrete id. `gpt-6-sol` (the older Sol, not `gpt-6.1-sol`; reachable by
+  question for a concrete id. `gpt-6-sol` (the oldest GPT-6 Sol, not `gpt-6.1-sol` or `gpt-6.2-sol`; reachable by
   `modelOverride` only) is on neither list — the evidence covers luna only — so beside any effort
   other than `'none'` its `temperature`, `1` included, remains the thinking/temperature conflict,
   refused before the wire on all three paths.
 - **`executeClientToolTurn` refuses a caller-built `'none'` effort on a model that cannot run with
   thinking off.** A `resolvedThinking` skips the resolver that degrades or refuses `'none'`, so the
   client-tool path applies the rule itself: on an OpenAI-format descriptor, `openAiEffort: 'none'`
-  (or `xaiEffort: 'none'`) aimed at a model on `thinkingRequiredModelPrefixes` (`gpt-6.1-sol`,
-  `gpt-6-astra`, `grok-4.7` / `-4.6` / `-4.5`) fails before the wire ("… cannot run with thinking off:
+  (or `xaiEffort: 'none'`) aimed at a model on `thinkingRequiredModelPrefixes` (`gpt-6.2-sol`,
+  `gpt-6.3-astra`, `gpt-6.1-sol`, `gpt-6-astra`, `grok-4.7` / `-4.6` / `-4.5`) fails before the wire ("… cannot run with thinking off:
   set openAiEffort to an effort other than 'none'"), as `anthropicThinkingDisabled` does on a
   thinking-required Claude model. On a Gemini descriptor it refuses `geminiThinkingBudget: 0` on a
   thinking-required model (Gemini 4, the Pro ids), a `geminiThinkingLevel` the model does not accept
@@ -311,17 +324,17 @@ same lesson the other way round: `claude-sonnet-5-5` rejects forcing and needed 
 
 ### Gemini defaults (first migrated provider)
 
-`google-gemini`'s `defaultModel` references aliases that resolve to the Gemini 3.x line:
+`google-gemini`'s `defaultModel` references these aliases:
 
 | Alias | Resolves to | Role / tier slot |
 |---|---|---|
-| `@google-gemini:flash` | `gemini-3.8-flash` | `base` |
-| `@google-gemini:pro` | `gemini-3.1-pro-preview` | `advanced` (also the `frontier` cascade target) |
+| `@google-gemini:flash` | `gemini-helium` | `base` |
+| `@google-gemini:pro` | `gemini-4-carbon` | `advanced` (also the `frontier` cascade target) |
 | `@google-gemini:flash-image` | `gemini-nano-banana-2.1` | `image` |
 | `@google-gemini:embedding` | `gemini-embedding-001` | `embedding` |
 | `@google-gemini:flash-lite` | `gemini-3.5-flash-lite` | non-tier role (`modelOverride` only) |
 
-The per-role version split (flash at 3.8, flash-lite at 3.5, pro at 3.1, flash-image on the Nano Banana 2.1 line) follows Google's models page —
+The per-role naming split (flash on Helium, flash-lite at 3.5, pro on Gemini 4 Carbon, flash-image on the Nano Banana 2.1 line) follows Google's models page —
 consumers reference the role alias and never see these numbers. OpenAI and Anthropic have since adopted
 the scheme with the same tier vocabulary (see the cross-provider tier table above). Note the `pro` role
 serves both the `advanced` slot and (via the cascade) `frontier`, which is exactly why alias roles are

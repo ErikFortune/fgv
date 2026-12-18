@@ -1,0 +1,36 @@
+id: model-refresh-2026-12
+status: shipped
+packages: ['@fgv/ts-extras', '@fgv/testbed']
+prs: []
+openPrs: []
+opened: 2026-12-18
+closed: 2026-12-18
+summary:
+  intended: >
+    Bring ai-assist's Anthropic, OpenAI, xAI and Google aliases to the providers' current models,
+    checked against pages fetched in the run, with each new target's wire declarations.
+  shipped: >
+    Four targets moved — @openai:flagship to gpt-6.2-sol, @openai:pro to gpt-6.3-astra,
+    @google-gemini:pro to gemini-4-carbon and @google-gemini:flash to gemini-helium — with
+    thinking-required, sampling, max-output, thinking-level and capability-detection declarations.
+    Anthropic and xAI were checked and are already current.
+  diverged: >
+    The Gemini pro move was forced, not elective: gemini-4-argon stopped accepting new projects on
+    2026-12-15. The Gemini base tier changed wire (budget to thinkingLevel), so 'none' became
+    'minimal' there. Temperature 1 on the two new OpenAI targets is inherited unverified.
+  sourceLine: '**Shipped:** every Anthropic, OpenAI, xAI and Google `ai-assist` alias was checked against provider pages fetched on 2026-12-18, and four targets moved — `@openai:flagship` to `gpt-6.2-sol`, `@openai:pro` to `gpt-6.3-astra`, `@google-gemini:pro` to `gemini-4-carbon` and `@google-gemini:flash` to `gemini-helium` — each with the declarations its pages state; the rest are held with a cited reason.'
+  headline: >
+    ai-assist aliases now reach GPT-6.2 Sol, GPT-6.3 Astra, Gemini 4 Carbon and Gemini Helium;
+    Anthropic and xAI targets were checked and are already current.
+keywords:
+  - model alias rotation
+  - provider model deprecation
+  - gemini-4-argon routed to carbon
+  - gemini helium thinkingLevel
+  - reasoning effort none refusal
+  - temperature refusal
+  - max output tokens citations
+  - capability detection idPattern
+relatedStreams:
+  - id: model-alias-refresh
+    relationship: previous rotation (2026-11)

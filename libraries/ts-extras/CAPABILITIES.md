@@ -78,6 +78,7 @@
 
 <!-- BEGIN GENERATED: recent-additions -->
 
+- **2026-12-18** — ai-assist aliases now reach GPT-6.2 Sol, GPT-6.3 Astra, Gemini 4 Carbon and Gemini Helium; Anthropic and xAI targets were checked and are already current.
 - **2026-11-30** — Nullable enums work on Anthropic JSON outputs: ai-assist respells them as an equivalent anyOf there and leaves every other lane alone. ([#804](https://github.com/ErikFortune/fgv/pull/804))
 - **2026-11-14** — MCP's taskSupport vocabulary and a converter for it now ship in ai-assist, so a browser consumer can use them without the Node-only MCP package, which reuses the same declarations. ([#783](https://github.com/ErikFortune/fgv/pull/783))
 - **2026-11-11** — ai-assist's @anthropic:fable alias now reaches Claude Fable 5.2, and Fable 5.2 and Mythos 5.2 get JSON-outputs structured output, thinking and temperature guards, and a 128K output limit. ([#773](https://github.com/ErikFortune/fgv/pull/773))

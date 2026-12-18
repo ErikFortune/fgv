@@ -81,16 +81,16 @@ function makeContext(
 // ---------------------------------------------------------------------------
 
 describe('resolveTierResolutions', () => {
-  test('resolves OpenAI base/advanced/frontier directly (frontier → gpt-6-astra, no cascade)', () => {
+  test('resolves OpenAI base/advanced/frontier directly (frontier → gpt-6.3-astra, no cascade)', () => {
     // The gpt-6 family works on chat completions, so the frontier tier no longer needs the
     // Responses-only routing its predecessor gpt-5.5-pro required: a frontier request resolves
-    // @openai:pro → gpt-6-astra directly.
+    // @openai:pro → gpt-6.3-astra directly.
     expect(resolveTierResolutions(openai, ['base', 'advanced', 'frontier'])).toSucceedAndSatisfy(
       (resolutions) => {
         expect(resolutions).toEqual([
           { tier: 'base', alias: '@openai:mini', concrete: 'gpt-6-luna', cascaded: false },
-          { tier: 'advanced', alias: '@openai:flagship', concrete: 'gpt-6.1-sol', cascaded: false },
-          { tier: 'frontier', alias: '@openai:pro', concrete: 'gpt-6-astra', cascaded: false }
+          { tier: 'advanced', alias: '@openai:flagship', concrete: 'gpt-6.2-sol', cascaded: false },
+          { tier: 'frontier', alias: '@openai:pro', concrete: 'gpt-6.3-astra', cascaded: false }
         ]);
       }
     );
@@ -112,19 +112,19 @@ describe('resolveTierResolutions', () => {
         expect(resolutions[0]).toEqual({
           tier: 'base',
           alias: '@google-gemini:flash',
-          concrete: 'gemini-3.8-flash',
+          concrete: 'gemini-helium',
           cascaded: false
         });
         expect(resolutions[1]).toEqual({
           tier: 'advanced',
           alias: '@google-gemini:pro',
-          concrete: 'gemini-4-argon',
+          concrete: 'gemini-4-carbon',
           cascaded: false
         });
         expect(resolutions[2]).toEqual({
           tier: 'frontier',
           alias: '@google-gemini:pro',
-          concrete: 'gemini-4-argon',
+          concrete: 'gemini-4-carbon',
           cascaded: true
         });
       }
@@ -299,8 +299,8 @@ describe('runTierCanary (live — injected completion)', () => {
     expect(result).toSucceedAndSatisfy((report: string) => {
       expect(report).toMatch(/LIVE-VERIFIED/);
       expect(report).toMatch(/\[PASS\] base\s+gpt-6-luna/);
-      // frontier resolves to gpt-6-astra (direct frontier key; chat-completions-callable).
-      expect(report).toMatch(/\[PASS\] frontier\s+gpt-6-astra/);
+      // frontier resolves to gpt-6.3-astra (direct frontier key; chat-completions-callable).
+      expect(report).toMatch(/\[PASS\] frontier\s+gpt-6.3-astra/);
     });
   });
 
@@ -316,7 +316,7 @@ describe('runTierCanary (live — injected completion)', () => {
     );
     expect(result).toSucceedAndSatisfy((report: string) => {
       expect(report).toMatch(/LIVE BLOCKED/);
-      expect(report).toMatch(/\[BLOCKED\(access\)\] frontier\s+gpt-6-astra\s+\(AI API returned 403/);
+      expect(report).toMatch(/\[BLOCKED\(access\)\] frontier\s+gpt-6.3-astra\s+\(AI API returned 403/);
     });
   });
 
@@ -339,7 +339,7 @@ describe('runTierCanary (live — injected completion)', () => {
 
   test('a non-chat-completions id is a real failure tagged FAIL(endpoint) (not a stale id)', async () => {
     // Exercises the wrong-endpoint → FAILED verdict wiring (the classifier itself is unit-tested
-    // above). The frontier tier now resolves to gpt-6-astra (chat-completions-callable in the
+    // above). The frontier tier now resolves to gpt-6.3-astra (chat-completions-callable in the
     // real client); this offline test drives the FAIL(endpoint) verdict wiring via an injected
     // wrong-endpoint failure, independent of the real routing.
     const deps: ITierCanaryDeps = {
@@ -357,7 +357,7 @@ describe('runTierCanary (live — injected completion)', () => {
       new Logging.InMemoryLogger()
     );
     expect(result).toFailWith(/FAILED — a tier is not chat-completions-callable/);
-    expect(result).toFailWith(/\[FAIL\(endpoint\)\] frontier\s+gpt-6-astra/);
+    expect(result).toFailWith(/\[FAIL\(endpoint\)\] frontier\s+gpt-6.3-astra/);
   });
 
   test('a 404 on a tier is a real failure (id-wrong — stale alias value)', async () => {
@@ -383,7 +383,7 @@ describe('runTierCanary (live — injected completion)', () => {
       deps,
       new Logging.InMemoryLogger()
     );
-    expect(result).toFailWith(/\[FAIL\] base\s+gemini-3\.8-flash\s+\(HTTP 200 but empty body\)/);
+    expect(result).toFailWith(/\[FAIL\] base\s+gemini-helium\s+\(HTTP 200 but empty body\)/);
   });
 
   test('a generic live failure is an error failure', async () => {
@@ -433,7 +433,7 @@ describe('runTierCanary (thinking probes)', () => {
     expect(result).toSucceedAndSatisfy((report: string) => {
       expect(report).toMatch(/Thinking probes \(tier \+ effort\):/);
       expect(report).toMatch(/\[PASS\] base effort=none\s+gpt-6-luna/);
-      expect(report).toMatch(/\[PASS\] frontier effort=low\s+gpt-6-astra/);
+      expect(report).toMatch(/\[PASS\] frontier effort=low\s+gpt-6.3-astra/);
       expect(report).toMatch(/LIVE-VERIFIED/);
     });
     // 2 plain tier calls + 2 tiers × 2 efforts.
@@ -449,8 +449,10 @@ describe('runTierCanary (thinking probes)', () => {
           : pong()
     };
     const result = await runTierCanary(spec, deps, new Logging.InMemoryLogger());
-    expect(result).toFailWith(/\[PASS\] frontier\s+gpt-6-astra/);
-    expect(result).toFailWith(/\[FAIL\(param\)\] frontier effort=none\s+gpt-6-astra\s+\(AI API returned 400/);
+    expect(result).toFailWith(/\[PASS\] frontier\s+gpt-6.3-astra/);
+    expect(result).toFailWith(
+      /\[FAIL\(param\)\] frontier effort=none\s+gpt-6.3-astra\s+\(AI API returned 400/
+    );
     expect(result).toFailWith(
       /FAILED — a thinking, strict-none, model-override, temperature, max-output, structured-output, explicit-level or image probe failed/
     );
@@ -482,7 +484,7 @@ describe('runTierCanary (thinking probes)', () => {
   test('keyless, every thinking probe is PENDING', async () => {
     const result = await runTierCanary(spec, {}, new Logging.InMemoryLogger());
     expect(result).toSucceedAndSatisfy((report: string) => {
-      expect(report).toMatch(/\[PENDING\] frontier effort=none\s+gpt-6-astra/);
+      expect(report).toMatch(/\[PENDING\] frontier effort=none\s+gpt-6.3-astra/);
       expect(report).toMatch(/LIVE CANARY PENDING/);
     });
   });
@@ -490,7 +492,7 @@ describe('runTierCanary (thinking probes)', () => {
 
 describe('runTierCanary (strict-none probes)', () => {
   const REFUSAL =
-    "thinking effort 'none' is not supported by gpt-6-astra: the model cannot run with thinking off";
+    "thinking effort 'none' is not supported by gpt-6.3-astra: the model cannot run with thinking off";
   const PROVIDER_REJECTS_NONE =
     "AI API returned 400: 'reasoning_effort' does not support 'none' with this model";
   const spec = {
@@ -529,9 +531,9 @@ describe('runTierCanary (strict-none probes)', () => {
     expect(result).toSucceedAndSatisfy((report: string) => {
       expect(report).toMatch(/Strict-none probes \(effort none, onUnsupported 'fail'\):/);
       expect(report).toMatch(/\[PASS\] base none\+fail\s+gpt-6-luna/);
-      expect(report).toMatch(/\[REFUSED-LOCALLY\] frontier none\+fail\s+gpt-6-astra\s+\(as listed\)/);
+      expect(report).toMatch(/\[REFUSED-LOCALLY\] frontier none\+fail\s+gpt-6.3-astra\s+\(as listed\)/);
       expect(report).toMatch(
-        /\[EXPECTED-REJECT\] frontier none raw\s+gpt-6-astra\s+\(the provider still rejects none, as listed: AI API returned 400: 'reasoning_effort'/
+        /\[EXPECTED-REJECT\] frontier none raw\s+gpt-6.3-astra\s+\(the provider still rejects none, as listed: AI API returned 400: 'reasoning_effort'/
       );
       expect(report).not.toMatch(/base none raw/);
       expect(report).toMatch(/LIVE-VERIFIED/);
@@ -562,7 +564,7 @@ describe('runTierCanary (strict-none probes)', () => {
     };
     const result = await runTierCanary(spec, deps, new Logging.InMemoryLogger());
     expect(result).toFailWith(
-      /\[FAIL\] frontier none\+fail\s+gpt-6-astra\s+\(expected a local refusal, but the call went through\)/
+      /\[FAIL\] frontier none\+fail\s+gpt-6.3-astra\s+\(expected a local refusal, but the call went through\)/
     );
   });
 
@@ -573,7 +575,7 @@ describe('runTierCanary (strict-none probes)', () => {
     };
     const result = await runTierCanary(spec, deps, new Logging.InMemoryLogger());
     expect(result).toFailWith(
-      /\[FAIL\] frontier none raw\s+gpt-6-astra\s+\(the provider accepted none; the thinking-required or off-value listing is stale\)/
+      /\[FAIL\] frontier none raw\s+gpt-6.3-astra\s+\(the provider accepted none; the thinking-required or off-value listing is stale\)/
     );
   });
 
@@ -591,7 +593,7 @@ describe('runTierCanary (strict-none probes)', () => {
     };
     const result = await runTierCanary(spec, deps, new Logging.InMemoryLogger());
     expect(result).toFailWith(
-      /\[FAIL\] frontier none\+fail\s+gpt-6-astra\s+\(expected a local refusal, but the request reached the provider: AI API returned/
+      /\[FAIL\] frontier none\+fail\s+gpt-6.3-astra\s+\(expected a local refusal, but the request reached the provider: AI API returned/
     );
   });
 
@@ -603,8 +605,8 @@ describe('runTierCanary (strict-none probes)', () => {
     };
     const result = await runTierCanary(spec, deps, new Logging.InMemoryLogger());
     expect(result).toSucceedAndSatisfy((report: string) => {
-      expect(report).toMatch(/\[REFUSED-LOCALLY\] frontier none\+fail\s+gpt-6-astra/);
-      expect(report).toMatch(/\[BLOCKED\(access\)\] frontier none raw\s+gpt-6-astra/);
+      expect(report).toMatch(/\[REFUSED-LOCALLY\] frontier none\+fail\s+gpt-6.3-astra/);
+      expect(report).toMatch(/\[BLOCKED\(access\)\] frontier none raw\s+gpt-6.3-astra/);
     });
   });
 
@@ -618,13 +620,13 @@ describe('runTierCanary (strict-none probes)', () => {
     };
     const strict = { ...spec, rawNoneRejection: /reasoning[_.]effort/i };
     expect(await runTierCanary(strict, deps, new Logging.InMemoryLogger())).toFailWith(
-      /\[FAIL\] frontier none raw\s+gpt-6-astra\s+\(the provider rejected this, but not for the expected reason: AI API returned 400: You have reached/
+      /\[FAIL\] frontier none raw\s+gpt-6.3-astra\s+\(the provider rejected this, but not for the expected reason: AI API returned 400: You have reached/
     );
     // The documented rejection still passes under the same pattern.
     const ok: ITierCanaryDeps = { complete: async (tier, options) => answer(tier, options) };
     expect(await runTierCanary(strict, ok, new Logging.InMemoryLogger())).toSucceedAndSatisfy(
       (report: string) => {
-        expect(report).toMatch(/\[EXPECTED-REJECT\] frontier none raw\s+gpt-6-astra/);
+        expect(report).toMatch(/\[EXPECTED-REJECT\] frontier none raw\s+gpt-6.3-astra/);
       }
     );
   });
@@ -632,8 +634,8 @@ describe('runTierCanary (strict-none probes)', () => {
   test('keyless, every strict-none probe is PENDING', async () => {
     const result = await runTierCanary(spec, {}, new Logging.InMemoryLogger());
     expect(result).toSucceedAndSatisfy((report: string) => {
-      expect(report).toMatch(/\[PENDING\] frontier none\+fail\s+gpt-6-astra/);
-      expect(report).toMatch(/\[PENDING\] frontier none raw\s+gpt-6-astra/);
+      expect(report).toMatch(/\[PENDING\] frontier none\+fail\s+gpt-6.3-astra/);
+      expect(report).toMatch(/\[PENDING\] frontier none raw\s+gpt-6.3-astra/);
       expect(report).not.toMatch(/base none raw/);
     });
   });
@@ -1089,9 +1091,9 @@ describe('runTierCanary (thinking and strict-none probes on extra models)', () =
 
 describe('isLocalRefusal', () => {
   test.each([
-    "thinking effort 'none' is not supported by gpt-6-astra: the model cannot run with thinking off",
+    "thinking effort 'none' is not supported by gpt-6.3-astra: the model cannot run with thinking off",
     'claude-sonnet-5-5 does not accept a non-default temperature (0.3): remove temperature, or send 1',
-    'gpt-6-astra does not accept temperature on any request: remove temperature',
+    'gpt-6.3-astra does not accept temperature on any request: remove temperature',
     'thinking mode is not compatible with temperature on provider openai: remove temperature or disable thinking'
   ])('recognizes the library refusal %p', (message) => {
     expect(isLocalRefusal(message)).toBe(true);
@@ -1105,7 +1107,7 @@ describe('isLocalRefusal', () => {
 
 describe('classifyExpectedProbe', () => {
   const LOCAL = fail<AiAssist.IAiCompletionResponse>(
-    'gpt-6-astra does not accept a non-default temperature (0.3): remove temperature, or send 1'
+    'gpt-6.3-astra does not accept a non-default temperature (0.3): remove temperature, or send 1'
   );
   const PROVIDER_400 = fail<AiAssist.IAiCompletionResponse>('AI API returned 400: temperature not supported');
   const DENIED = fail<AiAssist.IAiCompletionResponse>('AI API returned 403: forbidden');
@@ -1173,11 +1175,11 @@ describe('runTierCanary (temperature probes)', () => {
     temperatureProbes: [
       { temperature: 0.3, effort: 'none' as const, models: ['gpt-6-luna'], expect: 'accepted' as const },
       { temperature: 0.3, models: ['gpt-6-luna'], expect: 'expected-reject' as const },
-      { temperature: 0.3, models: ['gpt-6.1-sol'], expect: 'refused-locally' as const }
+      { temperature: 0.3, models: ['gpt-6.2-sol'], expect: 'refused-locally' as const }
     ]
   };
   const REFUSAL =
-    'gpt-6.1-sol does not accept a non-default temperature (0.3): remove temperature, or send 1';
+    'gpt-6.2-sol does not accept a non-default temperature (0.3): remove temperature, or send 1';
 
   /** Answers like GPT-6: temperature only with effort none, sol refused locally. */
   async function answer(
@@ -1200,7 +1202,7 @@ describe('runTierCanary (temperature probes)', () => {
       expect(report).toMatch(/Temperature probes \(each row states its expected outcome\):/);
       expect(report).toMatch(/\[PASS\] base temp=0\.3\+effort=none\s+gpt-6-luna/);
       expect(report).toMatch(/\[EXPECTED-REJECT\] base temp=0\.3\s+gpt-6-luna\s+\(AI API returned 400/);
-      expect(report).toMatch(/\[REFUSED-LOCALLY\] advanced temp=0\.3\s+gpt-6\.1-sol/);
+      expect(report).toMatch(/\[REFUSED-LOCALLY\] advanced temp=0\.3\s+gpt-6\.2-sol/);
       expect(report).not.toMatch(/advanced temp=0\.3\+effort/);
       expect(report).toMatch(/LIVE-VERIFIED/);
     });
@@ -1252,7 +1254,7 @@ describe('runTierCanary (temperature probes)', () => {
           : answer(tier, options)
     };
     const result = await runTierCanary(spec, deps, new Logging.InMemoryLogger());
-    expect(result).toFailWith(/\[FAIL\] advanced temp=0\.3\s+gpt-6\.1-sol\s+\(expected a local refusal/);
+    expect(result).toFailWith(/\[FAIL\] advanced temp=0\.3\s+gpt-6\.2-sol\s+\(expected a local refusal/);
   });
 
   test('a probe with no models list runs on every tier and extra model', async () => {
@@ -1292,7 +1294,7 @@ describe('runTierCanary (temperature probes)', () => {
       ...spec,
       temperatureProbes: [
         { temperature: 1, models: ['gpt-6-luna'], raw: true, expect: 'observed' as const },
-        { temperature: 1, models: ['gpt-6.1-sol'], raw: true, expect: 'observed' as const }
+        { temperature: 1, models: ['gpt-6.2-sol'], raw: true, expect: 'observed' as const }
       ]
     };
     const complete = jest.fn(async (tier: CanaryTier, options?: ICanaryCompleteOptions) =>
@@ -1304,7 +1306,7 @@ describe('runTierCanary (temperature probes)', () => {
     expect(result).toSucceedAndSatisfy((report: string) => {
       expect(report).toMatch(/\[OBSERVED\] base temp=1 raw\s+gpt-6-luna\s+\(accepted\)/);
       expect(report).toMatch(
-        /\[OBSERVED\] advanced temp=1 raw\s+gpt-6\.1-sol\s+\(rejected: AI API returned 400: temperature not supported\)/
+        /\[OBSERVED\] advanced temp=1 raw\s+gpt-6\.2-sol\s+\(rejected: AI API returned 400: temperature not supported\)/
       );
       expect(report).toMatch(/LIVE-VERIFIED/);
     });
@@ -1315,7 +1317,7 @@ describe('runTierCanary (temperature probes)', () => {
     const result = await runTierCanary(spec, {}, new Logging.InMemoryLogger());
     expect(result).toSucceedAndSatisfy((report: string) => {
       expect(report).toMatch(/\[PENDING\] base temp=0\.3\s+gpt-6-luna\s+\(expect expected-reject\)/);
-      expect(report).toMatch(/\[PENDING\] advanced temp=0\.3\s+gpt-6\.1-sol\s+\(expect refused-locally\)/);
+      expect(report).toMatch(/\[PENDING\] advanced temp=0\.3\s+gpt-6\.2-sol\s+\(expect refused-locally\)/);
       expect(report).toMatch(/LIVE CANARY PENDING/);
     });
   });
@@ -1481,10 +1483,10 @@ describe('model-tier scenarios', () => {
     const result = await geminiModelTiersScenario.cli.run(makeContext());
     expect(result).toSucceedAndSatisfy((report: string) => {
       expect(report).toMatch(/=== google-gemini model-tier canary ===/);
-      expect(report).toMatch(/@google-gemini:pro -> gemini-4-argon \(cascaded from a lower tier\)/);
+      expect(report).toMatch(/@google-gemini:pro -> gemini-4-carbon \(cascaded from a lower tier\)/);
       expect(report).toMatch(/\[PASS\] image\s+@google-gemini:flash-image -> gemini-nano-banana-2\.1\b/);
       expect(report).toMatch(
-        /\[PENDING\] frontier effort=none\s+gemini-4-argon\s+\(expect degraded to thinkingLevel 'low'/
+        /\[PENDING\] frontier effort=none\s+gemini-4-carbon\s+\(expect degraded to thinkingLevel 'low'/
       );
       expect(report).toMatch(/\[PENDING\] @google-gemini:flash-lite\s+gemini-3\.5-flash-lite/);
       // The rotated image tier gets a live generation, pending without a key.
@@ -1515,9 +1517,9 @@ describe('model-tier scenarios', () => {
     }
     const result = await openaiModelTiersScenario.cli.run(makeContext());
     expect(result).toSucceedAndSatisfy((report: string) => {
-      expect(report).toMatch(/\[PENDING\] frontier effort=none\s+gpt-6-astra/);
+      expect(report).toMatch(/\[PENDING\] frontier effort=none\s+gpt-6.3-astra/);
       expect(report).toMatch(/\[PENDING\] image\s+gpt-image-2\.5-sunburst/);
-      expect(report).toMatch(/\[PENDING\] frontier none\+fail\s+gpt-6-astra/);
+      expect(report).toMatch(/\[PENDING\] frontier none\+fail\s+gpt-6.3-astra/);
       expect(report).not.toMatch(/Model-override probes:/);
     });
   });
@@ -1582,20 +1584,20 @@ describe('model-tier scenarios', () => {
       expect(report).toMatch(
         /\[PENDING\] base temp=0\.3\+effort=low\s+gpt-6-luna\s+\(expect refused-locally\)/
       );
-      expect(report).toMatch(/\[PENDING\] advanced temp=0\.3\s+gpt-6\.1-sol\s+\(expect refused-locally\)/);
-      expect(report).toMatch(/\[PENDING\] frontier temp=0\.3\s+gpt-6-astra\s+\(expect refused-locally\)/);
-      expect(report).not.toMatch(/base temp=0\.3\s+gpt-6\.1-sol/);
-      expect(report).toMatch(/\[PENDING\] advanced temp=1\s+gpt-6\.1-sol\s+\(expect accepted\)/);
-      expect(report).toMatch(/\[PENDING\] frontier temp=1\s+gpt-6-astra\s+\(expect accepted\)/);
-      expect(report).toMatch(/\[PENDING\] advanced temp=1\+effort=low\s+gpt-6\.1-sol\s+\(expect accepted\)/);
-      expect(report).toMatch(/\[PENDING\] frontier temp=1\+effort=low\s+gpt-6-astra\s+\(expect accepted\)/);
+      expect(report).toMatch(/\[PENDING\] advanced temp=0\.3\s+gpt-6\.2-sol\s+\(expect refused-locally\)/);
+      expect(report).toMatch(/\[PENDING\] frontier temp=0\.3\s+gpt-6.3-astra\s+\(expect refused-locally\)/);
+      expect(report).not.toMatch(/base temp=0\.3\s+gpt-6\.2-sol/);
+      expect(report).toMatch(/\[PENDING\] advanced temp=1\s+gpt-6\.2-sol\s+\(expect accepted\)/);
+      expect(report).toMatch(/\[PENDING\] frontier temp=1\s+gpt-6.3-astra\s+\(expect accepted\)/);
+      expect(report).toMatch(/\[PENDING\] advanced temp=1\+effort=low\s+gpt-6\.2-sol\s+\(expect accepted\)/);
+      expect(report).toMatch(/\[PENDING\] frontier temp=1\+effort=low\s+gpt-6.3-astra\s+\(expect accepted\)/);
       // One luna row is sent raw, past the library's gate, for the provider's own rejection.
       expect(report).toMatch(
         /\[PENDING\] base temp=0\.3\+effort=low raw\s+gpt-6-luna\s+\(expect expected-reject\)/
       );
       expect(report).not.toMatch(/base temp=1\+effort=low raw/);
       expect(report).not.toMatch(/(advanced|frontier) temp=[0-9.]+(\+effort=low)? raw/);
-      expect(report).toMatch(/\[PENDING\] frontier max=128000\s+gpt-6-astra/);
+      expect(report).toMatch(/\[PENDING\] frontier max=128000\s+gpt-6.3-astra/);
     });
   });
 
@@ -1605,8 +1607,8 @@ describe('model-tier scenarios', () => {
     }
     const result = await geminiModelTiersScenario.cli.run(makeContext());
     expect(result).toSucceedAndSatisfy((report: string) => {
-      expect(report).toMatch(/\[PENDING\] base max=65536\s+gemini-3\.8-flash/);
-      expect(report).toMatch(/\[PENDING\] frontier max=32768\s+gemini-4-argon/);
+      expect(report).toMatch(/\[PENDING\] base max=65536\s+gemini-helium/);
+      expect(report).toMatch(/\[PENDING\] frontier max=32768\s+gemini-4-carbon/);
       expect(report).toMatch(/\[PENDING\] @google-gemini:flash-lite max=65536\s+gemini-3\.5-flash-lite/);
       // flash-lite: thinkingLevel, 'none' is its minimal level
       expect(report).toMatch(
@@ -1622,24 +1624,29 @@ describe('model-tier scenarios', () => {
       expect(report).toMatch(
         /\[PENDING\] @google-gemini:flash-lite level=minimal\s+gemini-3\.5-flash-lite\s+\(expect accepted\)/
       );
-      // gemini-4-argon (advanced, and frontier by cascade): thinkingLevel, cannot turn thinking off
+      // gemini-4-carbon (advanced, and frontier by cascade): thinkingLevel, cannot turn thinking off
       expect(report).toMatch(
-        /\[PENDING\] advanced effort=none\s+gemini-4-argon\s+\(expect degraded to thinkingLevel 'low' \(thinking-required\)\)/
+        /\[PENDING\] advanced effort=none\s+gemini-4-carbon\s+\(expect degraded to thinkingLevel 'low' \(thinking-required\)\)/
       );
       expect(report).toMatch(
-        /\[PENDING\] advanced effort=low\s+gemini-4-argon\s+\(expect sent as thinkingLevel 'low'\)/
+        /\[PENDING\] advanced effort=low\s+gemini-4-carbon\s+\(expect sent as thinkingLevel 'low'\)/
       );
-      expect(report).toMatch(/\[PENDING\] advanced none\+fail\s+gemini-4-argon\s+\(expect refused-locally\)/);
-      expect(report).toMatch(/\[PENDING\] advanced none raw\s+gemini-4-argon\s+\(expect expected-reject\)/);
-      expect(report).toMatch(/\[PENDING\] advanced level=low\s+gemini-4-argon\s+\(expect accepted\)/);
-      // gemini-3.8-flash stays on the budget wire: budget 0 turns its thinking off
       expect(report).toMatch(
-        /\[PENDING\] base effort=none\s+gemini-3\.8-flash\s+\(expect sent with thinking off\)/
+        /\[PENDING\] advanced none\+fail\s+gemini-4-carbon\s+\(expect refused-locally\)/
       );
-      expect(report).toMatch(/\[PENDING\] base effort=high\s+gemini-3\.8-flash$/m);
-      expect(report).toMatch(/\[PENDING\] base none\+fail\s+gemini-3\.8-flash\s+\(expect accepted\)/);
-      // gemini-3.8-flash is not thinking-required and has no level declaration: no raw or level row.
-      expect(report).not.toMatch(/base none raw|base level=/);
+      expect(report).toMatch(/\[PENDING\] advanced none raw\s+gemini-4-carbon\s+\(expect expected-reject\)/);
+      expect(report).toMatch(/\[PENDING\] advanced level=low\s+gemini-4-carbon\s+\(expect accepted\)/);
+      // gemini-helium (base): thinkingLevel, 'none' is its near-off minimal level
+      expect(report).toMatch(
+        /\[PENDING\] base effort=none\s+gemini-helium\s+\(expect sent as thinkingLevel 'minimal'\)/
+      );
+      expect(report).toMatch(
+        /\[PENDING\] base effort=high\s+gemini-helium\s+\(expect sent as thinkingLevel 'high'\)/
+      );
+      expect(report).toMatch(/\[PENDING\] base none\+fail\s+gemini-helium\s+\(expect accepted\)/);
+      expect(report).toMatch(/\[PENDING\] base level=minimal\s+gemini-helium\s+\(expect accepted\)/);
+      // gemini-helium is not thinking-required: no raw row.
+      expect(report).not.toMatch(/base none raw/);
     });
   });
 });
