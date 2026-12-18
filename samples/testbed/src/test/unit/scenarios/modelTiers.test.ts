@@ -693,6 +693,18 @@ describe('runTierCanary (model-override probes)', () => {
     });
   });
 
+  test('the explicit-level probe skips a target with no Gemini level declaration', async () => {
+    const result = await runTierCanary(
+      { ...spec, extraModels: ['gemini-2.5-flash'], explicitLevelProbe: true },
+      {},
+      new Logging.InMemoryLogger()
+    );
+    expect(result).toSucceedAndSatisfy((report: string) => {
+      expect(report).toMatch(/\[PENDING\] base level=minimal\s+gemini-helium/);
+      expect(report).not.toMatch(/gemini-2\.5-flash level=/);
+    });
+  });
+
   test('an unregistered override alias fails the run offline', async () => {
     const result = await runTierCanary(
       { ...spec, extraModels: ['@google-gemini:nope'] },
