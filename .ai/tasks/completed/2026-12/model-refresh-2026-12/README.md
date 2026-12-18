@@ -55,6 +55,11 @@ Declarations added (each cited inline in `registry.ts`):
   `samplingParamsAcceptedTemperature`) at the default effort and beside effort `low`, both reject a
   raw `'none'` effort with a 400, and both answer at `maxTokens` 128000. The canary was first written
   without credentials, so the run came after the code.
+- **Verified live, 2026-12-18** (testbed `google-gemini-model-tiers`, verdict LIVE-VERIFIED):
+  `gemini-helium` takes `thinkingLevel` `minimal` / `low` / `high` (a generic `'none'` sends
+  `minimal`) and answers at `maxTokens` 65536; `gemini-4-carbon` takes `low` / `high`, rejects a raw
+  `minimal` with a 400 ("Thinking level MINIMAL is not supported for this model"), and answers at
+  32768. Flash-Lite and the image alias are unchanged and still pass.
 - **Still unchecked:** that `gpt-6.3-astra` rejects a non-default temperature at all — its guide only
   says to keep 6.2's settings, and the canary refuses 0.3 locally rather than sending it.
 - **Not done, flagged:** `AnthropicThinkingModelNames` still lists the retired `claude-sonnet-4-5`
