@@ -209,7 +209,7 @@ markers.*
 
 <!-- BEGIN GENERATED: recent-additions -->
 
-- **2026-12-18** — ai-assist aliases now reach GPT-6.2 Sol, GPT-6.3 Astra, Gemini 4 Carbon and Gemini Helium; Anthropic and xAI targets were checked… · `ts-extras` `testbed`
+- **2026-12-18** — ai-assist aliases now reach GPT-6.2 Sol, GPT-6.3 Astra, Gemini 4 Carbon and Gemini Helium; Anthropic and xAI targets were checked… ([#813](https://github.com/ErikFortune/fgv/pull/813)) · `ts-extras` `testbed`
 - **2026-12-17** — Agent-memory ingest takes caller preconditions: a record that moved since the caller read it becomes a conflict, not a silent… ([#809](https://github.com/ErikFortune/fgv/pull/809)) · `ts-agent-memory`
 - **2026-11-30** — Agent-memory ingest no longer scans the vault per item: 0.7 ms per claim at 5 000 claims, down from 19 s. ([#803](https://github.com/ErikFortune/fgv/pull/803)) · `ts-agent-memory` `ts-json-base`
 - **2026-11-30** — Nullable enums work on Anthropic JSON outputs: ai-assist respells them as an equivalent anyOf there and leaves every other lane… ([#804](https://github.com/ErikFortune/fgv/pull/804)) · `ts-json-base` `ts-extras`
