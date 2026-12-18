@@ -9,7 +9,7 @@ targets. Change file: `minor`.
 
 | alias / tier | old | new | why |
 |---|---|---|---|
-| `@openai:flagship` (advanced) | `gpt-6.1-sol` | `gpt-6.2-sol` | GPT-6.2 Sol (2026-11-17) is OpenAI's recommended default, same $2/$10 rung |
+| `@openai:flagship` (advanced) | `gpt-6.1-sol` | `gpt-6.2-sol` | GPT-6.2 Sol (2026-11-17) is OpenAI's "balance intelligence and cost" choice, same $2/$10 rung |
 | `@openai:pro` (frontier) | `gpt-6-astra` | `gpt-6.3-astra` | GPT-6.3 Astra (2026-12-11) is the flagship; cheaper ($8/$40 vs $10/$50) |
 | `@google-gemini:pro` (advanced, frontier cascade) | `gemini-4-argon` | `gemini-4-carbon` | **forced**: since 2026-12-15 Argon routes to Carbon for existing projects and is refused for new ones |
 | `@google-gemini:flash` (base) | `gemini-3.8-flash` | `gemini-helium` | 3.8 Flash is now "previous-generation"; Google's upgrade table maps it to Helium (GA 2026-12-18) |
@@ -39,14 +39,15 @@ Declarations added (each cited inline in `registry.ts`):
 - `@google-gemini:flash-lite` stays on `gemini-3.5-flash-lite`; `@google-gemini:flash-image` stays on
   `gemini-nano-banana-2.1` (no shutdown; Nano Banana 3 is paid-tier only, has no structured output
   and changes the default MIME type). `@google-gemini:embedding` stays on `gemini-embedding-001` (a
-  new model changes the vector space); it is now deprecated with shutdown 2028-05-14, recorded.
+  new model changes the vector space); its shutdown is now scheduled for 2028-05-14 (replacement `gemini-embedding-2`), recorded.
 - Gemini Helium's `xhigh` level is not declared: `GeminiThinkingLevel` has no such value.
 
 ## What a reader should know
 
 - **Behaviour changes for alias users.** Gemini's base tier moves from the budget wire to
   `thinkingLevel`: a generic `'none'` now sends `minimal`, which Google calls near-off, not off; an
-  explicit `thinkingBudget` there is deprecated. Gemini's advanced tier (Carbon) is not on the Free
+  explicit `thinkingBudget` there is deprecated. A base-tier call that sends no thinking config thinks
+  more by default: Helium defaults to `high`, 3.8 Flash to `medium`. Gemini's advanced tier (Carbon) is not on the Free
   tier. OpenAI's advanced and frontier tiers refuse a non-default `temperature` before the wire, as
   their predecessors did.
 - **Unverified until the next live run** (no credentials here): that `gpt-6.2-sol` and

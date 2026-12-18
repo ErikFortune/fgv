@@ -166,7 +166,10 @@ for existing projects and refuses it for new ones since 2026-12-15; Carbon is no
 tier. Gemini's base tier moved from `gemini-3.8-flash` (budget wire, off with budget 0) to
 `gemini-helium` (level wire, `minimal` / `low` / `medium` / `high`): a generic `'none'` now sends
 `thinkingLevel: 'minimal'`, which Google describes as likely, not certain, to skip thinking, and an
-explicit `thinkingBudget` is deprecated there.
+explicit `thinkingBudget` is deprecated there. A base-tier call that sends no thinking config now
+thinks more by default: Helium's default level is `high`, where 3.8 Flash's was `medium` ("e.g.,
+`"high"` for Gemini Helium … and `"medium"` for … Gemini 3.8 Flash", thinking page, fetched
+2026-12-18).
 
 **Per-model rules ai-assist now enforces.**
 
@@ -195,7 +198,7 @@ explicit `thinkingBudget` is deprecated there.
   `gemini-4-carbon` take `low` / `medium` / `high`; `gemini-helium`, `gemini-3.5-flash-lite` and
   `gemini-3.6-flash` also take `minimal` (Helium's `xhigh` is not declared: `GeminiThinkingLevel` has
   no such value). A generic effort maps 1:1 there, and `'none'` becomes `minimal` (Google: "Matches
-  the 'no thinking' setting for most queries", not a guarantee). Gemini 4 cannot turn thinking off,
+  a near-off setting for most queries", not a guarantee). Gemini 4 cannot turn thinking off,
   so it is on `thinkingRequiredModelPrefixes`: `'none'` is sent as `low`, or refused naming that
   lowest level under `onUnsupported: 'fail'`. An effort a model does not list is refused before the
   wire. Every other Gemini model keeps the `thinkingBudget` wire exactly as before.

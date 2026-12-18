@@ -253,7 +253,8 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
       // is NOT a typo. The per-role naming split is exactly why the alias layer exists — consumers
       // never see these names. Both completion targets are on the `thinkingLevel` wire (see
       // geminiThinkingLevels below).
-      // The 2.5 line is no longer "not deprecated": "Effective December 1, 2026, the endpoint
+      // gemini-2.5-pro and gemini-2.5-flash are no longer "not deprecated" (gemini-2.5-flash-lite
+      // still is): "Effective December 1, 2026, the endpoint
       // automatically routes API requests to `gemini-3.8-flash`" for gemini-2.5-pro, and gemini-2.5-flash
       // routes to gemini-3.5-flash-lite (https://aistudio.google.com/docs/deprecations.md and
       // .../changelog.md, fetched 2026-12-18).
@@ -276,8 +277,8 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
       // 2026-06-25). Nano Banana 2.1 is "An update to Nano Banana 2 (Gemini 3.1 Flash Image)" with
       // "Flash-level speed and cost efficiency", on the same generateContent image-out wire.
       '@google-gemini:flash-image': 'gemini-nano-banana-2.1',
-      // Held deliberately: a newer embedding model changes the vector space. Deprecated 2025-07-14 with
-      // shutdown 2028-05-14 and `gemini-embedding-2` as its replacement
+      // Held deliberately: a newer embedding model changes the vector space. Its shutdown is scheduled
+      // for 2028-05-14, with `gemini-embedding-2` the recommended replacement
       // (https://aistudio.google.com/docs/deprecations.md, fetched 2026-12-18).
       '@google-gemini:embedding': 'gemini-embedding-001'
     },
@@ -326,7 +327,8 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     // "Gemini 4 (`gemini-4-carbon` and `gemini-4-argon`) supports `low`, `medium` (default), and
     // `high`" ('minimal': "Not supported (error)"); refetched 2026-12-18, "Gemini Helium
     // (`gemini-helium`) supports `minimal` (near-off thinking), `low`, `medium`, `high` (default), and
-    // `xhigh`" — 'xhigh' is not declared, because GeminiThinkingLevel has no such value; the "Gemini 3.5 & 3.1 Flash-Lite" and "Gemini 3.6
+    // `xhigh`" — 'xhigh' is not declared, because GeminiThinkingLevel has no such value; the
+    // "Gemini 3.5 & 3.1 Flash-Lite" and "Gemini 3.6
     // Flash" columns support minimal, low, medium and high. On Gemini 4 the budget is deprecated: "If
     // passed alone, it maps to the nearest `thinkingLevel` … and returns a warning; sending
     // `thinkingBudget` and `thinkingLevel` together returns a `400` error."
@@ -361,7 +363,8 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     structuredOutput: [{ modelPrefix: '', format: 'gemini-response-schema' }],
     // "Output token limit 65,536" on each model's page under ai.google.dev/gemini-api/docs/models
     // (served from aistudio.google.com/docs/models), fetched 2026-11-08. Completion alias targets
-    // and the targets they replaced (gemini-3.8-flash, gemini-4-argon, gemini-3.1-pro-preview). gemini-4-argon records 32768, the lower of two figures.
+    // and the targets they replaced (gemini-3.8-flash, gemini-4-argon, gemini-3.1-pro-preview).
+    // gemini-4-argon records 32768, the lower of two figures.
     // Its model page says "Max output 65,536 (default synchronous) / up to 1,048,576 (with long
     // decode)" (https://aistudio.google.com/docs/models/gemini-4-argon.md), but "a single streaming
     // request (`streamGenerateContent`) returns up to `65,536` tokens, and a single non-streaming
@@ -985,10 +988,11 @@ export const DEFAULT_MODEL_CAPABILITY_CONFIG: IAiModelCapabilityConfig = {
       // Gemini 4: "Inputs Text, Image, Video, Audio, and PDF", function calling and thinking
       // "Supported" (https://aistudio.google.com/docs/models/gemini-4-argon.md, fetched 2026-11-11).
       { idPattern: /^gemini-4/, capabilities: ['chat', 'tools', 'vision', 'thinking'] },
-      // gemini-helium has no version number, so no other thinking rule reaches it: "Inputs Text,
-      // Image, Video, Audio, and Documents", "Structured outputs supported", "Function calling
-      // supported", thinking levels minimal..xhigh (https://aistudio.google.com/docs/models/gemini-helium.md
-      // and the thinking page, fetched 2026-12-18).
+      // gemini-helium has no version number, so no other thinking rule reaches it. Its model page
+      // lists text, image, video, audio and document inputs, structured outputs and function calling
+      // as supported, and the thinking page gives it levels minimal..xhigh
+      // (https://aistudio.google.com/docs/models/gemini-helium.md and the thinking page, both fetched
+      // 2026-12-18).
       { idPattern: /^gemini-helium/, capabilities: ['chat', 'tools', 'vision', 'thinking'] },
       { idPattern: /^gemini-3/, capabilities: ['chat', 'tools', 'vision', 'thinking'] },
       { idPattern: /^gemini-2\.5/, capabilities: ['chat', 'tools', 'vision', 'thinking'] },

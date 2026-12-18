@@ -361,10 +361,9 @@ const fakeOpenAi: FakeProvider = ({ url, body }) => {
       status: 400,
       json: {
         error: {
-          message:
-            `Unsupported value: 'temperature' does not support ${String(
-              body.temperature
-            )} with this model. ` + 'Only the default (1) value is supported.'
+          message: `Unsupported value: 'temperature' does not support ${String(
+            body.temperature
+          )} with this model. Only the default (1) value is supported.`
         }
       }
     };

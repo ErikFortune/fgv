@@ -196,6 +196,14 @@ describe('Gemini thinkingLevel', () => {
       (global.fetch as jest.Mock).mockClear();
       expect(await stream('gemini-4-argon', { effort: 'high' })).toSucceed();
       expect(sent().thinkingConfig).toEqual({ thinkingLevel: 'high' });
+      (global.fetch as jest.Mock).mockClear();
+      expect(await stream('@google-gemini:flash', { effort: 'none' })).toSucceed();
+      expect(sent().url).toContain('/models/gemini-helium:');
+      expect(sent().thinkingConfig).toEqual({ thinkingLevel: 'minimal' });
+      (global.fetch as jest.Mock).mockClear();
+      expect(await stream('@google-gemini:pro', { effort: 'none' })).toSucceed();
+      expect(sent().url).toContain('/models/gemini-4-carbon:');
+      expect(sent().thinkingConfig).toEqual({ thinkingLevel: 'low' });
     });
 
     test.each(['gemini-4-argon', 'gemini-4-carbon', '@google-gemini:pro'])(

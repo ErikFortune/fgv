@@ -183,7 +183,7 @@ function genericEffortToGemini(effort: 'none' | 'low' | 'medium' | 'high'): numb
 /**
  * Maps generic effort to a Gemini thinkingLevel on a model with a level declaration, checking the
  * level against the levels the model accepts (lowest first). `'none'` maps to `'minimal'`, which
- * "matches the 'no thinking' setting for most queries"; a model with no `'minimal'` level has no
+ * "matches a near-off setting for most queries"; a model with no `'minimal'` level has no
  * thinking-off level, and a `'none'` reaching here is refused naming its lowest level. @internal
  */
 function genericEffortToGeminiLevel(

@@ -170,11 +170,9 @@ export interface IProviderCompletionParams extends IChatRequest {
    */
   readonly verifiedEndpoint?: IAiVerifiedEndpoint;
   /**
-   * Optional thinking/reasoning config. Whether `temperature` may accompany it is per model: the
-   * provider descriptor's `samplingParamsRejectedModelPrefixes` and
-   * `samplingParamsRejectedWithThinkingModelPrefixes` name the models that reject it, except their
-   * accepted default (`IAiProviderDescriptor.samplingParamsAcceptedTemperature`). xAI and Gemini
-   * declare no restriction.
+   * Optional thinking/reasoning config. Anthropic, OpenAI, and xAI reject `temperature` when
+   * the effective merged effort is non-`'none'`, except a model's accepted default
+   * (`IAiProviderDescriptor.samplingParamsAcceptedTemperature`); Gemini always accepts both.
    */
   readonly thinking?: IThinkingConfig;
   /**
