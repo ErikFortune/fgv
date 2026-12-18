@@ -50,10 +50,13 @@ Declarations added (each cited inline in `registry.ts`):
   more by default: Helium defaults to `high`, 3.8 Flash to `medium`. Gemini's advanced tier (Carbon) is not on the Free
   tier. OpenAI's advanced and frontier tiers refuse a non-default `temperature` before the wire, as
   their predecessors did.
-- **Unverified until the next live run** (no credentials here): that `gpt-6.2-sol` and
-  `gpt-6.3-astra` accept `temperature: 1` (the descriptor-wide `samplingParamsAcceptedTemperature`),
-  and that `gpt-6.3-astra` restricts sampling at all — its guide only says to keep 6.2's settings.
-  The testbed `modelTiers` canaries now probe both targets.
+- **Verified live, 2026-12-18** (testbed `openai-model-tiers`, verdict LIVE-VERIFIED): `gpt-6.2-sol`
+  and `gpt-6.3-astra` accept `temperature: 1` (the descriptor-wide
+  `samplingParamsAcceptedTemperature`) at the default effort and beside effort `low`, both reject a
+  raw `'none'` effort with a 400, and both answer at `maxTokens` 128000. The canary was first written
+  without credentials, so the run came after the code.
+- **Still unchecked:** that `gpt-6.3-astra` rejects a non-default temperature at all — its guide only
+  says to keep 6.2's settings, and the canary refuses 0.3 locally rather than sending it.
 - **Not done, flagged:** `AnthropicThinkingModelNames` still lists the retired `claude-sonnet-4-5`
   (removing it is a union change on a public type); several Anthropic registry comments quote
   thinking-page wording that has since been reworded (substance unchanged).

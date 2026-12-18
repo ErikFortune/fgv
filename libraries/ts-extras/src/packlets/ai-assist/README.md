@@ -156,11 +156,11 @@ there is no 2-D selection and no competition between the axes.
 returns text written between tool calls as progress-update `thinking` blocks, ties its thinking blocks
 to the model and conversation (edit history and a replayed block can 400), and turns thinking off
 only with its own value, `thinking: { type: 'between_tools' }` (see below). `@anthropic:haiku` (`claude-haiku-5-5`) thinks by default and counts the same text as
-~30% more tokens than Haiku 4.5. The OpenAI advanced tier (`gpt-6.1-sol`) has no `'none'` effort.
+~30% more tokens than Haiku 4.5. The OpenAI advanced tier (`gpt-6.2-sol`) has no `'none'` effort.
 
 **What the 2026-12 rotation changed for callers.** OpenAI's advanced tier moved to `gpt-6.2-sol` and
 its frontier tier to `gpt-6.3-astra`; neither has a `'none'` effort, and both are on the effort-blind
-temperature list (`1` is let through on the descriptor-wide value, unverified live for these two).
+temperature list (`1` is let through on the descriptor-wide value; both accepted it live, 2026-12-18).
 Gemini's advanced tier moved to `gemini-4-carbon`, because Google routes `gemini-4-argon` to Carbon
 for existing projects and refuses it for new ones since 2026-12-15; Carbon is not on Gemini's Free
 tier. Gemini's base tier moved from `gemini-3.8-flash` (budget wire, off with budget 0) to
@@ -236,8 +236,8 @@ thinks more by default: Helium's default level is `high`, where 3.8 Flash's was 
   `claude-mythos-preview`, `claude-opus-4-8`, `claude-opus-4-7`) only a non-default value is refused:
   `samplingParamsAcceptedTemperature: 1` lets Anthropic's default through, with or without thinking,
   as the provider does on the pinned API version. OpenAI (`gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-sol`,
-  `gpt-6.3-astra`) declares the same `1`: the first two accepted `temperature: 1` live with thinking on
-  (2026-11-10), and the 2026-12 targets inherit it unverified, so `1` is sent with or
+  `gpt-6.3-astra`) declares the same `1`: all four accepted `temperature: 1` live with thinking on
+  (the first two 2026-11-10, the 2026-12 targets 2026-12-18), so `1` is sent with or
   without an effort and any other value is refused with the same message, with or without an effort
   ("does not accept a non-default temperature (x): remove temperature, or send 1"; never "disable
   thinking", which these models' rule does not depend on). The value is descriptor-wide. `AiAssist.rejectsSamplingParams` answers the

@@ -17,7 +17,8 @@ summary:
   diverged: >
     The Gemini pro move was forced, not elective: gemini-4-argon stopped accepting new projects on
     2026-12-15. The Gemini base tier changed wire (budget to thinkingLevel), so 'none' became
-    'minimal' there. Temperature 1 on the two new OpenAI targets is inherited unverified.
+    'minimal' there. Temperature 1 on the two new OpenAI targets was first declared unverified and
+    then confirmed by a live testbed run the same day.
   sourceLine: '**Shipped:** every Anthropic, OpenAI, xAI and Google `ai-assist` alias was checked against provider pages fetched on 2026-12-18, and four targets moved — `@openai:flagship` to `gpt-6.2-sol`, `@openai:pro` to `gpt-6.3-astra`, `@google-gemini:pro` to `gemini-4-carbon` and `@google-gemini:flash` to `gemini-helium` — each with the declarations its pages state; the rest are held with a cited reason.'
   headline: >
     ai-assist aliases now reach GPT-6.2 Sol, GPT-6.3 Astra, Gemini 4 Carbon and Gemini Helium;

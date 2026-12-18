@@ -84,9 +84,8 @@ const ANTHROPIC_TEMPERATURE_PROBES: ReadonlyArray<ICanaryTemperatureProbe> = [
  * its default, 1, answers with no effort and beside an effort (live, 2026-11-11), and 0.3 beside an
  * effort or with no effort is refused before the wire. `gpt-6.2-sol` and `gpt-6.3-astra` have no
  * `'none'`: the library sends their default, 1, with and without an effort
- * (`samplingParamsAcceptedTemperature`, live on their predecessors `gpt-6.1-sol` and `gpt-6-astra`,
- * 2026-11-10, and unverified on these two until this canary runs), and refuses any other value
- * before the wire.
+ * (`samplingParamsAcceptedTemperature`; both accepted it live, 2026-12-18), and refuses any other
+ * value before the wire.
  *
  * One luna row still sends 0.3 beside effort `low` raw, past the library's gate, and expects the
  * provider's own rejection: it keeps the rule the local refusal stands in for visible, and fails if

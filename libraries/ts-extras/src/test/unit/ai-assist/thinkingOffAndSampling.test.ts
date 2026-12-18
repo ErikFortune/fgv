@@ -479,8 +479,8 @@ describe('per-model thinking-off and sampling-parameter rules', () => {
     );
 
     // OpenAI's sol and astra reject only non-default values too: the live default, 1, was accepted
-    // on gpt-6.1-sol and gpt-6-astra (2026-11-10), so any other value is refused before the wire with
-    // the same wording. gpt-6.2-sol and gpt-6.3-astra take the descriptor-wide value unverified.
+    // on gpt-6.1-sol and gpt-6-astra (2026-11-10) and on gpt-6.2-sol and gpt-6.3-astra (2026-12-18),
+    // so any other value is refused before the wire with the same wording.
     test.each([
       ['@openai:flagship', /^gpt-6\.2-sol does not accept a non-default temperature/],
       ['gpt-6.2-sol', /^gpt-6\.2-sol does not accept a non-default temperature/],

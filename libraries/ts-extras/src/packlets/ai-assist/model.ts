@@ -1047,11 +1047,9 @@ export interface IAiProviderDescriptor {
    * {@link IAiProviderDescriptor.samplingParamsRejectedWithThinkingModelPrefixes} still accept while
    * reasoning — the provider's own default, which a provider that rejects only non-default values
    * lets through. Undefined means those models accept no `temperature` where they restrict it.
-   * Descriptor-wide, not per model: declare it only when the evidence covers every listed model, or
-   * say on the descriptor which listed models it does not yet cover. (OpenAI lists `gpt-6-astra`,
-   * `gpt-6.1-sol`, `gpt-6.2-sol` and `gpt-6.3-astra` on the first list and `gpt-6-luna` on the
-   * second; `gpt-6-astra`, `gpt-6.1-sol` and `gpt-6-luna` accepted `temperature: 1` live with
-   * thinking on, and the two 2026-12 targets are unverified until the testbed canary runs.)
+   * Descriptor-wide, not per model: declare it only when the evidence covers every listed model
+   * (OpenAI lists `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-sol` and `gpt-6.3-astra` on the first list
+   * and `gpt-6-luna` on the second, and all five accepted `temperature: 1` live with thinking on).
    */
   readonly samplingParamsAcceptedTemperature?: number;
 }

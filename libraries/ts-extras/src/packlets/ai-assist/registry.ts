@@ -535,8 +535,9 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     // Completions requests, omit `temperature`, `top_p`, `logprobs`, and `top_logprobs`"
     // (https://developers.openai.com/api/docs/guides/latest-model/gpt-6.2-astra, fetched 2026-12-18).
     // gpt-6.3-astra is listed by continuity, not by a page: its guide says to "keep most other API
-    // settings" when moving from gpt-6.2-astra, and states no sampling rule of its own. The next live
-    // run is the check. gpt-6-luna and gpt-6-sol accept any temperature when the call sets effort
+    // settings" when moving from gpt-6.2-astra, and states no sampling rule of its own. The
+    // 2026-12-18 live run sent it only temperature 1, so its rejection of other values is still
+    // unchecked. gpt-6-luna and gpt-6-sol accept any temperature when the call sets effort
     // 'none' (their default is medium), so neither belongs on this effort-blind list.
     samplingParamsRejectedModelPrefixes: ['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.3-astra'],
     // Restricted only while reasoning. Live on gpt-6-luna (2026-11-11): temperature 0.3 with effort
@@ -548,8 +549,9 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     // gpt-6-astra (2026-11-10), each sent through a verbatim 'other' block at the default effort, so
     // with thinking on; gpt-6-luna accepted temperature: 1 beside effort low (2026-11-11), and its 400
     // for 0.3 reads "Only the default (1) value is supported". The value is descriptor-wide, and that
-    // was right for the three models that evidence covers. gpt-6.2-sol and gpt-6.3-astra inherit it
-    // unverified: no page says whether either accepts temperature 1 (testbed modelTiers probes it).
+    // was right for the three models that evidence covers. gpt-6.2-sol and gpt-6.3-astra each
+    // accepted temperature: 1 live (2026-12-18, testbed modelTiers), at the default effort and beside
+    // effort low.
     samplingParamsAcceptedTemperature: 1,
     // Declared once for the whole line. The Chat-Completions-vs-Responses split is
     // NOT declared here on purpose: the route depends on whether the call carries
