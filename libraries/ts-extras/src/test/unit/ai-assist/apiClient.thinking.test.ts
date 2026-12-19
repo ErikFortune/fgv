@@ -421,7 +421,7 @@ describe('thinking-config wire encoding (non-streaming)', () => {
       return JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
     }
 
-    test('openai frontier (gpt-6-astra): none is sent as low by default', async () => {
+    test('openai frontier (gpt-6.3-astra): none is sent as low by default', async () => {
       mockFetchResponse(openAiResponse('ok'));
       const result = await AiAssist.callProviderCompletion({
         descriptor: openai,
@@ -431,7 +431,7 @@ describe('thinking-config wire encoding (non-streaming)', () => {
         thinking: { effort: 'none' }
       });
       expect(result).toSucceed();
-      expect(sentBody().model).toBe('gpt-6-astra');
+      expect(sentBody().model).toBe('gpt-6.3-astra');
       expect(sentBody().reasoning_effort).toBe('low');
     });
 
@@ -456,7 +456,7 @@ describe('thinking-config wire encoding (non-streaming)', () => {
         tier: 'frontier',
         thinking: { effort: 'none', onUnsupported: 'fail' }
       });
-      expect(result).toFailWith(/thinking effort 'none' is not supported by gpt-6-astra/);
+      expect(result).toFailWith(/thinking effort 'none' is not supported by gpt-6\.3-astra/);
       expect(global.fetch).not.toHaveBeenCalled();
     });
 
@@ -484,7 +484,7 @@ describe('thinking-config wire encoding (non-streaming)', () => {
       });
       // astra restricts temperature with or without thinking, so the refusal is the model's own.
       expect(result).toFailWith(
-        /gpt-6-astra does not accept a non-default temperature \(0\.7\): remove temperature, or send 1/
+        /gpt-6\.3-astra does not accept a non-default temperature \(0\.7\): remove temperature, or send 1/
       );
       expect(result).not.toFailWith(/was sent as 'low'|disable thinking/);
       expect(global.fetch).not.toHaveBeenCalled();
@@ -499,15 +499,15 @@ describe('thinking-config wire encoding (non-streaming)', () => {
         tier: 'frontier',
         thinking: {
           effort: 'none',
-          providers: [{ provider: 'other', models: ['gpt-6-astra'], config: { reasoning_effort: 'none' } }]
+          providers: [{ provider: 'other', models: ['gpt-6.3-astra'], config: { reasoning_effort: 'none' } }]
         }
       });
       expect(result).toSucceed();
-      expect(sentBody()).toMatchObject({ model: 'gpt-6-astra', reasoning_effort: 'none' });
+      expect(sentBody()).toMatchObject({ model: 'gpt-6.3-astra', reasoning_effort: 'none' });
     });
 
-    test("an 'other' block does not lift gpt-6-astra's temperature refusal", async () => {
-      // gpt-6-astra has no 'none' effort, so it rejects every temperature but its default, 1, on
+    test("an 'other' block does not lift gpt-6.3-astra's temperature refusal", async () => {
+      // gpt-6.3-astra has no 'none' effort, so it rejects every temperature but its default, 1, on
       // every request; a block that writes reasoning_effort does not change what the model accepts.
       const result = await AiAssist.callProviderCompletion({
         descriptor: openai,
@@ -517,11 +517,11 @@ describe('thinking-config wire encoding (non-streaming)', () => {
         temperature: 0.7,
         thinking: {
           effort: 'none',
-          providers: [{ provider: 'other', models: ['gpt-6-astra'], config: { reasoning_effort: 'none' } }]
+          providers: [{ provider: 'other', models: ['gpt-6.3-astra'], config: { reasoning_effort: 'none' } }]
         }
       });
       expect(result).toFailWith(
-        /gpt-6-astra does not accept a non-default temperature \(0\.7\): remove temperature, or send 1/
+        /gpt-6\.3-astra does not accept a non-default temperature \(0\.7\): remove temperature, or send 1/
       );
       expect(global.fetch).not.toHaveBeenCalled();
     });
@@ -540,7 +540,7 @@ describe('thinking-config wire encoding (non-streaming)', () => {
         }
       });
       expect(result).toSucceed();
-      expect(sentBody()).toMatchObject({ model: 'gpt-6-astra', reasoning_effort: 'high' });
+      expect(sentBody()).toMatchObject({ model: 'gpt-6.3-astra', reasoning_effort: 'high' });
     });
 
     test("onUnsupported: 'fail' has no effect on an effort the model accepts", async () => {
@@ -569,7 +569,7 @@ describe('thinking-config wire encoding (non-streaming)', () => {
       expect(sentBody().reasoning_effort).toBe('none');
     });
 
-    test('gemini advanced (gemini-4-argon): none is sent as its lowest level, low', async () => {
+    test('gemini advanced (gemini-4-carbon): none is sent as its lowest level, low', async () => {
       mockFetchResponse(geminiResponse('ok'));
       const sent2 = await AiAssist.callProviderCompletion({
         descriptor: gemini,
@@ -579,11 +579,11 @@ describe('thinking-config wire encoding (non-streaming)', () => {
         thinking: { effort: 'none' }
       });
       expect(sent2).toSucceed();
-      expect((global.fetch as jest.Mock).mock.calls[0][0]).toContain('gemini-4-argon');
+      expect((global.fetch as jest.Mock).mock.calls[0][0]).toContain('gemini-4-carbon');
       expect(sentBody()).toMatchObject({ generationConfig: { thinkingConfig: { thinkingLevel: 'low' } } });
     });
 
-    test('gemini base (gemini-3.8-flash): none is sent as budget 0 — a budget of 0 turns its thinking off', async () => {
+    test('gemini base (gemini-helium): none is sent as its near-off minimal level', async () => {
       mockFetchResponse(geminiResponse('ok'));
       const sent3 = await AiAssist.callProviderCompletion({
         descriptor: gemini,
@@ -592,8 +592,10 @@ describe('thinking-config wire encoding (non-streaming)', () => {
         thinking: { effort: 'none' }
       });
       expect(sent3).toSucceed();
-      expect((global.fetch as jest.Mock).mock.calls[0][0]).toContain('gemini-3.8-flash');
-      expect(sentBody()).toMatchObject({ generationConfig: { thinkingConfig: { thinkingBudget: 0 } } });
+      expect((global.fetch as jest.Mock).mock.calls[0][0]).toContain('gemini-helium');
+      expect(sentBody()).toMatchObject({
+        generationConfig: { thinkingConfig: { thinkingLevel: 'minimal' } }
+      });
     });
 
     test('xai advanced (grok-4.7): none is sent as low; base (grok-4.3) keeps none', async () => {

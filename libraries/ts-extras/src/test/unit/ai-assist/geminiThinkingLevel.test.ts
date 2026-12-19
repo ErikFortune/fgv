@@ -23,7 +23,7 @@
 /**
  * Request-body tests, against the shipped registry, for Gemini's `thinkingLevel` wire: which models
  * are sent a level, what each generic effort becomes there, the explicit `thinkingLevel` block, and
- * the `@google-gemini:pro` rotation to `gemini-4-argon`. Models with no level declaration keep the
+ * the `@google-gemini:pro` rotation to `gemini-4-carbon` and `@google-gemini:flash`'s to `gemini-helium`. Models with no level declaration keep the
  * `thinkingBudget` wire exactly.
  */
 
@@ -125,6 +125,7 @@ describe('Gemini thinkingLevel', () => {
     test.each([
       ['gemini-4-argon', ['low', 'medium', 'high']],
       ['gemini-4-carbon', ['low', 'medium', 'high']],
+      ['gemini-helium', ['minimal', 'low', 'medium', 'high']],
       ['gemini-3.6-flash', ['minimal', 'low', 'medium', 'high']],
       ['gemini-3.5-flash-lite', ['minimal', 'low', 'medium', 'high']],
       // dash-bounded: a dated snapshot of a listed id is matched
@@ -172,6 +173,11 @@ describe('Gemini thinkingLevel', () => {
       ['gemini-3.5-flash-lite', 'medium', 'medium'],
       ['gemini-3.5-flash-lite', 'high', 'high'],
       ['gemini-3.6-flash', 'none', 'minimal'],
+      // Helium has no full thinking-off either, but its 'minimal' level is near-off, as on flash-lite
+      ['gemini-helium', 'none', 'minimal'],
+      ['@google-gemini:flash', 'none', 'minimal'],
+      ['gemini-helium', 'low', 'low'],
+      ['gemini-helium', 'high', 'high'],
       ['gemini-4-argon', 'low', 'low'],
       ['gemini-4-argon', 'medium', 'medium'],
       ['gemini-4-argon', 'high', 'high'],
@@ -190,6 +196,14 @@ describe('Gemini thinkingLevel', () => {
       (global.fetch as jest.Mock).mockClear();
       expect(await stream('gemini-4-argon', { effort: 'high' })).toSucceed();
       expect(sent().thinkingConfig).toEqual({ thinkingLevel: 'high' });
+      (global.fetch as jest.Mock).mockClear();
+      expect(await stream('@google-gemini:flash', { effort: 'none' })).toSucceed();
+      expect(sent().url).toContain('/models/gemini-helium:');
+      expect(sent().thinkingConfig).toEqual({ thinkingLevel: 'minimal' });
+      (global.fetch as jest.Mock).mockClear();
+      expect(await stream('@google-gemini:pro', { effort: 'none' })).toSucceed();
+      expect(sent().url).toContain('/models/gemini-4-carbon:');
+      expect(sent().thinkingConfig).toEqual({ thinkingLevel: 'low' });
     });
 
     test.each(['gemini-4-argon', 'gemini-4-carbon', '@google-gemini:pro'])(
@@ -394,41 +408,65 @@ describe('Gemini thinkingLevel', () => {
   });
 
   describe('@google-gemini:pro rotation', () => {
-    test('the advanced tier and the frontier cascade reach gemini-4-argon', async () => {
-      expect(AiAssist.resolveProviderModel(gemini(), '@google-gemini:pro')).toSucceedWith('gemini-4-argon');
-      expect(AiAssist.resolveProviderModel(gemini(), undefined, 'advanced')).toSucceedWith('gemini-4-argon');
-      expect(AiAssist.resolveProviderModel(gemini(), undefined, 'frontier')).toSucceedWith('gemini-4-argon');
+    test('the advanced tier and the frontier cascade reach gemini-4-carbon', async () => {
+      expect(AiAssist.resolveProviderModel(gemini(), '@google-gemini:pro')).toSucceedWith('gemini-4-carbon');
+      expect(AiAssist.resolveProviderModel(gemini(), undefined, 'advanced')).toSucceedWith('gemini-4-carbon');
+      expect(AiAssist.resolveProviderModel(gemini(), undefined, 'frontier')).toSucceedWith('gemini-4-carbon');
       expect(await complete(undefined, { effort: 'medium' }, gemini(), 'advanced')).toSucceed();
-      expect(sent().url).toContain('/models/gemini-4-argon:generateContent');
+      expect(sent().url).toContain('/models/gemini-4-carbon:generateContent');
       expect(sent().thinkingConfig).toEqual({ thinkingLevel: 'medium' });
     });
 
-    test('gemini-4-argon records 32,768, the per-request non-streaming output cap', () => {
-      expect(AiAssist.resolveMaxOutputTokens(gemini(), '@google-gemini:pro')).toBe(32768);
-      expect(AiAssist.resolveMaxOutputTokens(gemini(), 'gemini-4-argon')).toBe(32768);
-    });
+    test.each(['gemini-4-carbon', 'gemini-4-argon'])(
+      '%s records 32,768, the per-request non-streaming output cap',
+      (model) => {
+        expect(AiAssist.resolveMaxOutputTokens(gemini(), model)).toBe(32768);
+      }
+    );
 
-    test('gemini-4-argon is thinking-required; gemini-3.5-flash-lite no longer is', () => {
+    test('gemini-4-carbon is thinking-required; gemini-3.5-flash-lite no longer is', () => {
       expect(AiAssist.isThinkingRequiredModel(gemini(), 'gemini-4-argon')).toBe(true);
       expect(AiAssist.isThinkingRequiredModel(gemini(), 'gemini-4-carbon')).toBe(true);
       expect(AiAssist.isThinkingRequiredModel(gemini(), 'gemini-3.5-flash-lite')).toBe(false);
     });
 
-    test('gemini-4-argon uses the generateContent responseSchema structured output', () => {
-      expect(AiAssist.resolveStructuredOutputCapability(gemini(), 'gemini-4-argon')?.format).toBe(
+    test('gemini-4-carbon uses the generateContent responseSchema structured output', () => {
+      expect(AiAssist.resolveStructuredOutputCapability(gemini(), 'gemini-4-carbon')?.format).toBe(
         'gemini-response-schema'
       );
     });
+  });
 
-    test('model listing detects gemini-4 ids as chat, tools, vision and thinking', () => {
+  describe('@google-gemini:flash rotation', () => {
+    test('the base tier reaches gemini-helium on the level wire', async () => {
+      expect(AiAssist.resolveProviderModel(gemini(), '@google-gemini:flash')).toSucceedWith('gemini-helium');
+      expect(await complete(undefined, { effort: 'none' }, gemini())).toSucceed();
+      expect(sent().url).toContain('/models/gemini-helium:generateContent');
+      expect(sent().thinkingConfig).toEqual({ thinkingLevel: 'minimal' });
+    });
+
+    test('gemini-helium records 65,536 and is not thinking-required', () => {
+      expect(AiAssist.resolveMaxOutputTokens(gemini(), '@google-gemini:flash')).toBe(65536);
+      expect(AiAssist.isThinkingRequiredModel(gemini(), 'gemini-helium')).toBe(false);
+    });
+
+    test("gemini-helium accepts effort 'none' with onUnsupported 'fail' (minimal)", async () => {
+      expect(await complete('gemini-helium', { effort: 'none', onUnsupported: 'fail' })).toSucceed();
+      expect(sent().thinkingConfig).toEqual({ thinkingLevel: 'minimal' });
+    });
+  });
+
+  test.each(['gemini-4-carbon', 'gemini-4-argon', 'gemini-helium'])(
+    'model listing detects %s as chat, tools, vision and thinking',
+    (model) => {
       const rules = AiAssist.DEFAULT_MODEL_CAPABILITY_CONFIG.perProvider?.['google-gemini'] ?? [];
       const caps = new Set<string>();
       for (const rule of rules) {
-        if (rule.idPattern.test('gemini-4-argon')) {
+        if (rule.idPattern.test(model)) {
           rule.capabilities.forEach((c) => caps.add(c));
         }
       }
       expect([...caps].sort()).toEqual(['chat', 'thinking', 'tools', 'vision']);
-    });
-  });
+    }
+  );
 });
