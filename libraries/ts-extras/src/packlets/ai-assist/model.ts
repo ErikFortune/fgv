@@ -1048,8 +1048,8 @@ export interface IAiProviderDescriptor {
    * reasoning — the provider's own default, which a provider that rejects only non-default values
    * lets through. Undefined means those models accept no `temperature` where they restrict it.
    * Descriptor-wide, not per model: declare it only when the evidence covers every listed model
-   * (OpenAI lists `gpt-6.1-sol` and `gpt-6-astra` on the first list and `gpt-6-luna` on the second,
-   * and all three accepted `temperature: 1` live with thinking on).
+   * (OpenAI lists `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-sol` and `gpt-6.3-astra` on the first list
+   * and `gpt-6-luna` on the second, and all five accepted `temperature: 1` live with thinking on).
    */
   readonly samplingParamsAcceptedTemperature?: number;
 }
@@ -1602,6 +1602,8 @@ export type OpenAiThinkingModelNames =
   | 'gpt-6-astra'
   | 'gpt-6-sol'
   | 'gpt-6.1-sol'
+  | 'gpt-6.2-sol'
+  | 'gpt-6.3-astra'
   | 'gpt-6-luna';
 
 /**
@@ -1611,6 +1613,7 @@ export type OpenAiThinkingModelNames =
 export type GeminiThinkingModelNames =
   | 'gemini-4-argon'
   | 'gemini-4-carbon'
+  | 'gemini-helium'
   | 'gemini-3.6-flash'
   | 'gemini-3-pro-preview'
   | 'gemini-3.1-pro-preview'

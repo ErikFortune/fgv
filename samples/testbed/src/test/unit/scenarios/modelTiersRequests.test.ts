@@ -193,7 +193,7 @@ describe('buildCanaryCompletionParams', () => {
       (params) => {
         expect(params.temperature).toBeUndefined();
         expect(params.thinking).toEqual({
-          providers: [{ provider: 'other', models: ['gpt-6.1-sol'], config: { temperature: 1 } }]
+          providers: [{ provider: 'other', models: ['gpt-6.2-sol'], config: { temperature: 1 } }]
         });
       }
     );
@@ -272,11 +272,11 @@ describe('a refused-locally request is refused before fetch', () => {
 });
 
 describe('max-output requests carry the recorded limit on the wire', () => {
-  // gemini-4-argon records 32,768: a single non-streaming generateContent request returns at most that.
+  // gemini-4-carbon records 32,768: a single non-streaming generateContent request returns at most that.
   test.each([
-    ['base' as const, 'gemini-3.8-flash', 65536],
-    ['advanced' as const, 'gemini-4-argon', 32768],
-    ['frontier' as const, 'gemini-4-argon', 32768]
+    ['base' as const, 'gemini-helium', 65536],
+    ['advanced' as const, 'gemini-4-carbon', 32768],
+    ['frontier' as const, 'gemini-4-carbon', 32768]
   ])('gemini %s (%s) sends generationConfig.maxOutputTokens %d', async (tier, concrete, expected) => {
     const sent = stubFetch(() => ({
       status: 200,
@@ -351,7 +351,7 @@ const fakeOpenAi: FakeProvider = ({ url, body }) => {
     return { status: 200, json: { data: [{ b64_json: 'aGVsbG8=' }] } };
   }
   const effort = body.reasoning_effort;
-  if (effort === 'none' && ['gpt-6.1-sol', 'gpt-6-astra'].includes(String(body.model))) {
+  if (effort === 'none' && ['gpt-6.2-sol', 'gpt-6.3-astra'].includes(String(body.model))) {
     return { status: 400, json: { error: { message: "'reasoning_effort' does not support 'none'" } } };
   }
   // sol, astra and luna take their default, 1, at any effort (live, 2026-11-10 and 2026-11-11); a
@@ -361,9 +361,9 @@ const fakeOpenAi: FakeProvider = ({ url, body }) => {
       status: 400,
       json: {
         error: {
-          message:
-            `Unsupported value: 'temperature' does not support ${String(body.temperature)} with this model. ` +
-            'Only the default (1) value is supported.'
+          message: `Unsupported value: 'temperature' does not support ${String(
+            body.temperature
+          )} with this model. Only the default (1) value is supported.`
         }
       }
     };
@@ -456,16 +456,16 @@ describe('openai-model-tiers, keyed, against a fake OpenAI', () => {
       expect(report).toMatch(
         /\[EXPECTED-REJECT\] base temp=0\.3\+effort=low raw\s+gpt-6-luna\s+\(.*Only the default \(1\) value is supported/
       );
-      expect(report).toMatch(/\[REFUSED-LOCALLY\] advanced temp=0\.3\s+gpt-6\.1-sol/);
-      expect(report).toMatch(/\[REFUSED-LOCALLY\] frontier temp=0\.3\s+gpt-6-astra/);
+      expect(report).toMatch(/\[REFUSED-LOCALLY\] advanced temp=0\.3\s+gpt-6\.2-sol/);
+      expect(report).toMatch(/\[REFUSED-LOCALLY\] frontier temp=0\.3\s+gpt-6.3-astra/);
       // The default, 1, is sent through the library and answers, with and without an effort.
-      expect(report).toMatch(/\[PASS\] advanced temp=1\s+gpt-6\.1-sol/);
-      expect(report).toMatch(/\[PASS\] frontier temp=1\s+gpt-6-astra/);
-      expect(report).toMatch(/\[PASS\] advanced temp=1\+effort=low\s+gpt-6\.1-sol/);
-      expect(report).toMatch(/\[PASS\] frontier temp=1\+effort=low\s+gpt-6-astra/);
+      expect(report).toMatch(/\[PASS\] advanced temp=1\s+gpt-6\.2-sol/);
+      expect(report).toMatch(/\[PASS\] frontier temp=1\s+gpt-6.3-astra/);
+      expect(report).toMatch(/\[PASS\] advanced temp=1\+effort=low\s+gpt-6\.2-sol/);
+      expect(report).toMatch(/\[PASS\] frontier temp=1\+effort=low\s+gpt-6.3-astra/);
       expect(report).not.toMatch(/\[OBSERVED\]/);
       expect(report).not.toMatch(/(advanced|frontier) temp=[0-9.]+(\+effort=low)? raw/);
-      expect(report).toMatch(/\[PASS\] frontier max=128000\s+gpt-6-astra/);
+      expect(report).toMatch(/\[PASS\] frontier max=128000\s+gpt-6.3-astra/);
       expect(report).toMatch(/LIVE-VERIFIED/);
     });
     const bodies = sent.map((s) => s.body);
@@ -482,10 +482,10 @@ describe('openai-model-tiers, keyed, against a fake OpenAI', () => {
       ['gpt-6-luna', 1, undefined],
       ['gpt-6-luna', 1, 'low'],
       ['gpt-6-luna', 0.3, 'low'],
-      ['gpt-6.1-sol', 1, undefined],
-      ['gpt-6-astra', 1, undefined],
-      ['gpt-6.1-sol', 1, 'low'],
-      ['gpt-6-astra', 1, 'low']
+      ['gpt-6.2-sol', 1, undefined],
+      ['gpt-6.3-astra', 1, undefined],
+      ['gpt-6.2-sol', 1, 'low'],
+      ['gpt-6.3-astra', 1, 'low']
     ]);
     expect(bodies.filter((b) => b.max_completion_tokens === 128000)).toHaveLength(3);
   });
@@ -494,7 +494,7 @@ describe('openai-model-tiers, keyed, against a fake OpenAI', () => {
 /**
  * Answers like Gemini generateContent: text, image parts for the image model, and the rejections
  * of each model's raw off value: budget 0 on a budget-wire Pro model, and a level a level model does
- * not list (Gemini 4's 'minimal'). gemini-3.8-flash accepts budget 0, as it does live.
+ * not list (Gemini 4's 'minimal').
  */
 const fakeGemini: FakeProvider = ({ url, body }) => {
   if (url.includes('nano-banana')) {
@@ -532,24 +532,27 @@ describe('google-gemini-model-tiers, keyed, against a fake Gemini', () => {
     const result = await runScenario(geminiModelTiersScenario);
     expect(result).toSucceedAndSatisfy((report: string) => {
       expect(report).toMatch(/\[PASS\] @google-gemini:flash-lite max=65536\s+gemini-3\.5-flash-lite/);
-      expect(report).toMatch(/\[EXPECTED-REJECT\] advanced none raw\s+gemini-4-argon\s+\(.*Thinking level/);
-      expect(report).toMatch(/\[REFUSED-LOCALLY\] advanced none\+fail\s+gemini-4-argon/);
+      expect(report).toMatch(/\[EXPECTED-REJECT\] advanced none raw\s+gemini-4-carbon\s+\(.*Thinking level/);
+      expect(report).toMatch(/\[REFUSED-LOCALLY\] advanced none\+fail\s+gemini-4-carbon/);
       expect(report).toMatch(
-        /\[PASS\] advanced effort=none\s+gemini-4-argon\s+\(degraded to thinkingLevel 'low' \(thinking-required\)\)/
+        /\[PASS\] advanced effort=none\s+gemini-4-carbon\s+\(degraded to thinkingLevel 'low' \(thinking-required\)\)/
       );
       expect(report).toMatch(
-        /\[PASS\] advanced level=low\s+gemini-4-argon\s+\(thinkingLevel 'low' accepted\)/
+        /\[PASS\] advanced level=low\s+gemini-4-carbon\s+\(thinkingLevel 'low' accepted\)/
       );
       expect(report).toMatch(
         /\[PASS\] @google-gemini:flash-lite effort=none\s+gemini-3\.5-flash-lite\s+\(sent as thinkingLevel 'minimal'\)/
       );
       expect(report).toMatch(/\[PASS\] @google-gemini:flash-lite none\+fail\s+gemini-3\.5-flash-lite/);
       expect(report).toMatch(/\[PASS\] @google-gemini:flash-lite level=minimal\s+gemini-3\.5-flash-lite/);
-      // gemini-3.8-flash turns thinking off with budget 0 (live, 2026-11-10): 'none' is sent as
-      // budget 0 and answers, and onUnsupported 'fail' has nothing to refuse.
-      expect(report).toMatch(/\[PASS\] base effort=none\s+gemini-3\.8-flash\s+\(sent with thinking off\)/);
-      expect(report).toMatch(/\[PASS\] base none\+fail\s+gemini-3\.8-flash/);
-      expect(report).not.toMatch(/base none raw|base level=/);
+      // gemini-helium is a level model with a near-off 'minimal' level: 'none' is sent as minimal and
+      // answers, and onUnsupported 'fail' has nothing to refuse. It is not thinking-required, so no raw row.
+      expect(report).toMatch(
+        /\[PASS\] base effort=none\s+gemini-helium\s+\(sent as thinkingLevel 'minimal'\)/
+      );
+      expect(report).toMatch(/\[PASS\] base none\+fail\s+gemini-helium/);
+      expect(report).toMatch(/\[PASS\] base level=minimal\s+gemini-helium/);
+      expect(report).not.toMatch(/base none raw/);
       expect(report).toMatch(/\[PASS\] image\s+gemini-nano-banana-2\.1/);
       expect(report).toMatch(/LIVE-VERIFIED/);
     });
@@ -560,39 +563,38 @@ describe('google-gemini-model-tiers, keyed, against a fake Gemini', () => {
           ?.thinkingConfig
       }))
       .filter((s) => s.thinking !== undefined);
-    // Budget 0 goes only to gemini-3.8-flash (effort=none and none+fail); no level model is ever
-    // sent a budget, and no budget model a level.
-    expect(thinkingConfigs.filter((s) => s.thinking?.thinkingBudget === 0).map((s) => s.model)).toEqual([
-      'gemini-3.8-flash',
-      'gemini-3.8-flash'
-    ]);
-    expect(
-      thinkingConfigs.filter((s) => s.thinking?.thinkingBudget !== undefined).map((s) => s.model)
-    ).toEqual(['gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.8-flash']);
+    // Every completion target is a level model now, so no budget is ever sent.
+    expect(thinkingConfigs.filter((s) => s.thinking?.thinkingBudget !== undefined)).toEqual([]);
     expect(
       thinkingConfigs
         .filter((s) => s.thinking?.thinkingLevel !== undefined)
         .map((s) => [s.model, s.thinking?.thinkingLevel])
     ).toEqual([
+      // base: effort none, low, high
+      ['gemini-helium', 'minimal'],
+      ['gemini-helium', 'low'],
+      ['gemini-helium', 'high'],
       // advanced: effort none (degraded), low, high; then frontier (same id by cascade)
-      ['gemini-4-argon', 'low'],
-      ['gemini-4-argon', 'low'],
-      ['gemini-4-argon', 'high'],
-      ['gemini-4-argon', 'low'],
-      ['gemini-4-argon', 'low'],
-      ['gemini-4-argon', 'high'],
+      ['gemini-4-carbon', 'low'],
+      ['gemini-4-carbon', 'low'],
+      ['gemini-4-carbon', 'high'],
+      ['gemini-4-carbon', 'low'],
+      ['gemini-4-carbon', 'low'],
+      ['gemini-4-carbon', 'high'],
       // flash-lite: effort none, low, high
       ['gemini-3.5-flash-lite', 'minimal'],
       ['gemini-3.5-flash-lite', 'low'],
       ['gemini-3.5-flash-lite', 'high'],
-      // strict none: argon refuses locally and sends its raw minimal row (advanced, frontier);
-      // flash-lite's none+fail is sent as minimal
-      ['gemini-4-argon', 'minimal'],
-      ['gemini-4-argon', 'minimal'],
+      // strict none: helium's none+fail is sent as minimal; carbon refuses locally and sends its raw
+      // minimal row (advanced, frontier); flash-lite's none+fail is sent as minimal
+      ['gemini-helium', 'minimal'],
+      ['gemini-4-carbon', 'minimal'],
+      ['gemini-4-carbon', 'minimal'],
       ['gemini-3.5-flash-lite', 'minimal'],
       // explicit-level rows: each target's lowest declared level
-      ['gemini-4-argon', 'low'],
-      ['gemini-4-argon', 'low'],
+      ['gemini-helium', 'minimal'],
+      ['gemini-4-carbon', 'low'],
+      ['gemini-4-carbon', 'low'],
       ['gemini-3.5-flash-lite', 'minimal']
     ]);
     const capped = sent
@@ -602,9 +604,9 @@ describe('google-gemini-model-tiers, keyed, against a fake Gemini', () => {
       ])
       .filter(([, max]) => max !== undefined);
     expect(capped).toEqual([
-      ['gemini-3.8-flash', 65536],
-      ['gemini-4-argon', 32768],
-      ['gemini-4-argon', 32768],
+      ['gemini-helium', 65536],
+      ['gemini-4-carbon', 32768],
+      ['gemini-4-carbon', 32768],
       ['gemini-3.5-flash-lite', 65536]
     ]);
   });
