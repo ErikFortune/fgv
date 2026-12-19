@@ -51,8 +51,18 @@ describe('AiAssist.registry', () => {
       expect(AiAssist.resolveProviderModel(desc, undefined, 'base')).toSucceedWith('gpt-6-luna');
     });
 
-    test('advanced tier resolves to gpt-6.1-sol', () => {
-      expect(AiAssist.resolveProviderModel(desc, undefined, 'advanced')).toSucceedWith('gpt-6.1-sol');
+    test('advanced tier resolves to gpt-6.2-sol', () => {
+      expect(AiAssist.resolveProviderModel(desc, undefined, 'advanced')).toSucceedWith('gpt-6.2-sol');
+    });
+
+    test.each(['gpt-6.2-sol', 'gpt-6.3-astra'])('%s carries the wire declarations its pages state', (id) => {
+      // No 'none' effort, sampling restricted, both Chat Completions and Responses, structured
+      // outputs, a cited 128,000 output limit.
+      expect(AiAssist.isThinkingRequiredModel(desc, id)).toBe(true);
+      expect(AiAssist.rejectsSamplingParams(desc, id)).toBe(true);
+      expect(AiAssist.isResponsesOnlyModel(desc, id)).toBe(false);
+      expect(AiAssist.resolveStructuredOutputCapability(desc, id)?.format).toBe('openai-json-schema');
+      expect(AiAssist.resolveMaxOutputTokens(desc, id)).toBe(128000);
     });
 
     test('gpt-6.1-sol carries the wire declarations its page states', () => {
@@ -61,31 +71,31 @@ describe('AiAssist.registry', () => {
       expect(AiAssist.isThinkingRequiredModel(desc, 'gpt-6.1-sol')).toBe(true);
       expect(AiAssist.isThinkingRequiredModel(desc, 'gpt-6-sol')).toBe(false);
       expect(AiAssist.isResponsesOnlyModel(desc, 'gpt-6.1-sol')).toBe(false);
-      expect(AiAssist.resolveStructuredOutputCapability(desc, '@openai:flagship')?.format).toBe(
+      expect(AiAssist.resolveStructuredOutputCapability(desc, 'gpt-6.1-sol')?.format).toBe(
         'openai-json-schema'
       );
-      expect(AiAssist.resolveMaxOutputTokens(desc, '@openai:flagship')).toBe(128000);
+      expect(AiAssist.resolveMaxOutputTokens(desc, 'gpt-6.1-sol')).toBe(128000);
     });
 
-    test('frontier resolves to gpt-6-astra via @openai:pro', () => {
-      // The OpenAI map carries a frontier key → @openai:pro → gpt-6-astra. Unlike the earlier
+    test('frontier resolves to gpt-6.3-astra via @openai:pro', () => {
+      // The OpenAI map carries a frontier key → @openai:pro → gpt-6.3-astra. Unlike the earlier
       // gpt-5.5-pro, the gpt-6 family works on chat completions, so no
       // `responsesOnlyModelPrefixes` routing is needed for the frontier tier.
       // Real registry descriptor.
-      expect(AiAssist.resolveProviderModel(desc, undefined, 'frontier')).toSucceedWith('gpt-6-astra');
+      expect(AiAssist.resolveProviderModel(desc, undefined, 'frontier')).toSucceedWith('gpt-6.3-astra');
     });
 
     test('the @openai:pro alias is also reachable via modelOverride', () => {
       // The alias backs the frontier tier and is independently reachable via modelOverride; a
       // direct gpt-5.5-pro override still routes to Responses through `responsesOnlyModelPrefixes`.
-      expect(AiAssist.resolveProviderModel(desc, '@openai:pro', undefined)).toSucceedWith('gpt-6-astra');
+      expect(AiAssist.resolveProviderModel(desc, '@openai:pro', undefined)).toSucceedWith('gpt-6.3-astra');
     });
 
     test('only the tier targets documented and observed to reject thinking-off are thinking-required', () => {
       for (const [providerId, required, accepts] of [
         [
           'openai',
-          ['gpt-6-astra', 'gpt-6-astra-2026-09-01', 'gpt-6.1-sol'],
+          ['gpt-6-astra', 'gpt-6-astra-2026-09-01', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.3-astra'],
           ['gpt-6-sol', 'gpt-6-luna', 'gpt-6-astral', 'gpt-6.1-solar', 'gpt-6.1-terra']
         ],
         [
@@ -99,6 +109,7 @@ describe('AiAssist.registry', () => {
           ],
           [
             'gemini-3.5-flash-lite',
+            'gemini-helium',
             'gemini-4-argonite',
             'gemini-3.8-flash',
             'gemini-3.8-flash-lite',
@@ -132,7 +143,14 @@ describe('AiAssist.registry', () => {
     });
 
     test('no gpt-6 id is Responses-only — every tier target keeps both OpenAI routes', () => {
-      for (const id of ['gpt-6-luna', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-astra']) {
+      for (const id of [
+        'gpt-6-luna',
+        'gpt-6.1-sol',
+        'gpt-6.2-sol',
+        'gpt-6-sol',
+        'gpt-6-astra',
+        'gpt-6.3-astra'
+      ]) {
         expect(AiAssist.isResponsesOnlyModel(desc, id)).toBe(false);
       }
     });
@@ -254,22 +272,22 @@ describe('AiAssist.registry', () => {
   describe('google-gemini model tiers (B4)', () => {
     const desc = AiAssist.getProviderDescriptor('google-gemini').shouldNotFail('google-gemini descriptor');
 
-    test('base tier resolves to gemini-3.8-flash', () => {
+    test('base tier resolves to gemini-helium', () => {
       // undefined context falls to base; explicit 'base' resolves identically.
-      expect(AiAssist.resolveProviderModel(desc, undefined, undefined)).toSucceedWith('gemini-3.8-flash');
-      expect(AiAssist.resolveProviderModel(desc, undefined, 'base')).toSucceedWith('gemini-3.8-flash');
+      expect(AiAssist.resolveProviderModel(desc, undefined, undefined)).toSucceedWith('gemini-helium');
+      expect(AiAssist.resolveProviderModel(desc, undefined, 'base')).toSucceedWith('gemini-helium');
     });
 
-    test('advanced tier resolves to gemini-4-argon (reuses the @google-gemini:pro alias)', () => {
+    test('advanced tier resolves to gemini-4-carbon (reuses the @google-gemini:pro alias)', () => {
       expect(AiAssist.resolveModel(desc.defaultModel, 'advanced')).toBe('@google-gemini:pro');
-      expect(AiAssist.resolveProviderModel(desc, undefined, 'advanced')).toSucceedWith('gemini-4-argon');
+      expect(AiAssist.resolveProviderModel(desc, undefined, 'advanced')).toSucceedWith('gemini-4-carbon');
     });
 
     test('frontier cascades to the advanced id (no frontier key on the descriptor)', () => {
       // The Gemini map deliberately omits a frontier key, so a frontier request must
       // cascade frontier → advanced → pro. This is the real registry descriptor, so it is
       // the live proof of the cascade against the shipped Gemini defaults.
-      expect(AiAssist.resolveProviderModel(desc, undefined, 'frontier')).toSucceedWith('gemini-4-argon');
+      expect(AiAssist.resolveProviderModel(desc, undefined, 'frontier')).toSucceedWith('gemini-4-carbon');
     });
 
     test('image tier is unchanged by the advanced-key addition', () => {
@@ -288,8 +306,11 @@ describe('AiAssist.registry', () => {
       for (const alias of ['@google-gemini:flash', '@google-gemini:flash-lite']) {
         expect(AiAssist.resolveMaxOutputTokens(desc, alias)).toBe(65536);
       }
-      // gemini-4-argon: the per-request non-streaming cap, not the 65,536 streaming figure
+      // gemini-4-carbon: the per-request non-streaming cap, not the 65,536 streaming figure
       expect(AiAssist.resolveMaxOutputTokens(desc, '@google-gemini:pro')).toBe(32768);
+      // the targets they replaced keep their records
+      expect(AiAssist.resolveMaxOutputTokens(desc, 'gemini-3.8-flash')).toBe(65536);
+      expect(AiAssist.resolveMaxOutputTokens(desc, 'gemini-4-argon')).toBe(32768);
     });
 
     test('embedding tier is unchanged by the advanced-key addition', () => {
@@ -916,7 +937,11 @@ describe('DEFAULT_MODEL_CAPABILITY_CONFIG', () => {
     ['anthropic', 'claude-sonnet-5-5'],
     ['anthropic', 'claude-haiku-5-5'],
     ['openai', 'gpt-5.6-terra'],
-    ['openai', 'gpt-6.1-sol']
+    ['openai', 'gpt-6.1-sol'],
+    ['openai', 'gpt-6.2-sol'],
+    ['openai', 'gpt-6.3-astra'],
+    ['google-gemini', 'gemini-4-carbon'],
+    ['google-gemini', 'gemini-helium']
   ] as const)('%s tags %s with the thinking capability', (provider, modelId) => {
     const rules = config.perProvider?.[provider] ?? [];
     const caps = new Set<string>();

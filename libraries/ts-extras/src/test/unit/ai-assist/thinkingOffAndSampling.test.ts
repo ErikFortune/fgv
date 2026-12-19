@@ -26,7 +26,7 @@
  *   value (`disabled`, or `between_tools` on claude-sonnet-5-5) where it thinks by default, no
  *   thinking field on an older model, and 'low' (or a refusal) where the model cannot turn thinking
  *   off;
- * - Gemini flash-lite sends 'none' as its 'minimal' level and gemini-3.8-flash as budget 0;
+ * - Gemini flash-lite and helium send 'none' as their 'minimal' level and gemini-3.8-flash as budget 0;
  * - a `temperature` aimed at a model that rejects sampling parameters is refused before the wire.
  */
 
@@ -408,9 +408,7 @@ describe('per-model thinking-off and sampling-parameter rules', () => {
     // onUnsupported 'fail' has nothing to refuse.
     test.each([
       ['gemini-3.8-flash', undefined],
-      ['@google-gemini:flash', undefined],
-      ['gemini-3.8-flash', 'fail' as const],
-      ['@google-gemini:flash', 'fail' as const]
+      ['gemini-3.8-flash', 'fail' as const]
     ])('%s sends none as budget 0 (onUnsupported %s)', async (model, onUnsupported) => {
       mockJson(geminiOk);
       expect(
@@ -481,11 +479,14 @@ describe('per-model thinking-off and sampling-parameter rules', () => {
     );
 
     // OpenAI's sol and astra reject only non-default values too: the live default, 1, was accepted
-    // on both (2026-11-10), so any other value is refused before the wire with the same wording.
+    // on gpt-6.1-sol and gpt-6-astra (2026-11-10) and on gpt-6.2-sol and gpt-6.3-astra (2026-12-18),
+    // so any other value is refused before the wire with the same wording.
     test.each([
-      ['@openai:flagship', /^gpt-6\.1-sol does not accept a non-default temperature/],
+      ['@openai:flagship', /^gpt-6\.2-sol does not accept a non-default temperature/],
+      ['gpt-6.2-sol', /^gpt-6\.2-sol does not accept a non-default temperature/],
       ['gpt-6.1-sol', /^gpt-6\.1-sol does not accept a non-default temperature/],
-      ['@openai:pro', /^gpt-6-astra does not accept a non-default temperature/],
+      ['@openai:pro', /^gpt-6\.3-astra does not accept a non-default temperature/],
+      ['gpt-6.3-astra', /^gpt-6\.3-astra does not accept a non-default temperature/],
       ['gpt-6-astra', /^gpt-6-astra does not accept a non-default temperature/]
     ] as ReadonlyArray<[string, RegExp]>)('openai %s refuses temperature 0.3', async (model, refusal) => {
       mockJson(openAiOk);

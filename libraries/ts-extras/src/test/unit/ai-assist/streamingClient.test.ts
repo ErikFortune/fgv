@@ -919,8 +919,8 @@ describe('callProviderCompletionStream', () => {
       expect(JSON.parse(fetchCall[1].body).tools).toEqual([{ type: 'web_search' }]);
     });
 
-    test('real OpenAI registry descriptor: frontier resolves gpt-6-astra via the /chat/completions stream', async () => {
-      // gpt-6-astra (unlike the earlier frontier target gpt-5.5-pro) works on chat completions, so
+    test('real OpenAI registry descriptor: frontier resolves gpt-6.3-astra via the /chat/completions stream', async () => {
+      // gpt-6.3-astra (unlike the earlier frontier target gpt-5.5-pro) works on chat completions, so
       // the frontier tier does not route through the Responses-only path.
       const openai = AiAssist.getProviderDescriptor('openai').orThrow();
       mockSseResponse(openAiChatSse(['ok']));
@@ -933,7 +933,7 @@ describe('callProviderCompletionStream', () => {
       expect(result).toSucceed();
       const fetchCall = (global.fetch as jest.Mock).mock.calls[0];
       expect(fetchCall[0]).toBe('https://api.openai.com/v1/chat/completions');
-      expect(JSON.parse(fetchCall[1].body).model).toBe('gpt-6-astra');
+      expect(JSON.parse(fetchCall[1].body).model).toBe('gpt-6.3-astra');
     });
 
     test("real OpenAI registry descriptor: frontier + effort 'none' streams reasoning_effort 'low'", async () => {
@@ -948,7 +948,7 @@ describe('callProviderCompletionStream', () => {
       });
       expect(result).toSucceed();
       const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
-      expect(body).toMatchObject({ model: 'gpt-6-astra', reasoning_effort: 'low' });
+      expect(body).toMatchObject({ model: 'gpt-6.3-astra', reasoning_effort: 'low' });
     });
 
     // astra restricts temperature with or without thinking, so the refusal is the model's own, not
@@ -964,7 +964,7 @@ describe('callProviderCompletionStream', () => {
         thinking: { effort: 'none' }
       });
       expect(result).toFailWith(
-        /gpt-6-astra does not accept a non-default temperature \(0\.7\): remove temperature, or send 1/
+        /gpt-6\.3-astra does not accept a non-default temperature \(0\.7\): remove temperature, or send 1/
       );
       expect(global.fetch).not.toHaveBeenCalled();
     });
@@ -978,7 +978,7 @@ describe('callProviderCompletionStream', () => {
         tier: 'frontier',
         thinking: { effort: 'none', onUnsupported: 'fail' }
       });
-      expect(result).toFailWith(/thinking effort 'none' is not supported by gpt-6-astra/);
+      expect(result).toFailWith(/thinking effort 'none' is not supported by gpt-6\.3-astra/);
       expect(global.fetch).not.toHaveBeenCalled();
     });
 

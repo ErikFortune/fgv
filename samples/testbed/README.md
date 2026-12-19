@@ -176,9 +176,9 @@ The probe families:
   Each thinking-required model, and each model with its own off value, also gets a `none raw` row
   that bypasses the library, sends the provider's default off value, and must be the provider's 400.
   A raw row that answers means the `thinkingRequiredModelPrefixes` (or `anthropicThinkingOffTypes`)
-  entry is stale. `gemini-3.8-flash` (the Gemini base tier) is not thinking-required — budget 0 turns
-  its thinking off — so its `effort=none` is sent with thinking off, its `none+fail` passes, and it
-  gets no raw row.
+  entry is stale. `gemini-helium` (the Gemini base tier) is not thinking-required — its `minimal`
+  level is near-off — so its `effort=none` is sent as `thinkingLevel: 'minimal'`, its `none+fail`
+  passes, and it gets no raw row.
 - **Temperature** (`temp=…`, Anthropic and OpenAI): each row names its expected outcome. Anthropic
   accepts `1` with and without thinking and refuses `0.3` locally. OpenAI's `gpt-6-luna` restricts
   temperature only while it reasons: `0.3` with effort `'none'` and `1` with no effort or beside
@@ -186,9 +186,10 @@ The probe families:
   and `0.3` with no effort (luna defaults to `medium`) or beside effort `low` is refused locally. One
   more luna row (`[EXPECTED-REJECT] base temp=0.3+effort=low raw`) sends `0.3` past the library's
   gate and must be the provider's "Only the default (1) value is supported" 400; if it answers, the
-  `samplingParamsRejectedWithThinkingModelPrefixes` entry is stale. On `gpt-6.1-sol` and
-  `gpt-6-astra` OpenAI accepts `1` with and without effort `low` (`temp=1`, `temp=1+effort=low`,
-  sent through the library) and refuses `0.3` locally.
+  `samplingParamsRejectedWithThinkingModelPrefixes` entry is stale. On `gpt-6.2-sol` and
+  `gpt-6.3-astra` the library sends `1` with and without effort `low` (`temp=1`, `temp=1+effort=low`)
+  and must be answered — their predecessors accepted it live, and these rows are its first live check
+  on the 2026-12 targets — and refuses `0.3` locally.
 - **Max output** (`max=N`, Anthropic, OpenAI and Gemini): `maxTokens` set to
   `resolveMaxOutputTokens` for that exact model. It must be accepted. A refusal naming the token cap
   is `FAIL(param)`: the recorded limit is too high.

@@ -38,7 +38,7 @@ export const allGeminiThinkingLevels = ['minimal', 'low', 'medium', 'high'] as c
  * A Gemini `generationConfig.thinkingConfig.thinkingLevel` value.
  *
  * @remarks
- * `'minimal'` "matches the 'no thinking' setting for most queries" but does not guarantee that
+ * `'minimal'` "matches a near-off setting for most queries" but does not guarantee that
  * thinking is off. Which levels a model accepts is per model (see
  * {@link AiAssist.IAiProviderDescriptor.geminiThinkingLevels}); a level a model does not list is a
  * provider error.

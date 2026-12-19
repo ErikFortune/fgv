@@ -249,23 +249,38 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
       // no frontier key → a frontier request cascades advanced → pro (see resolveModel)
     },
     aliases: {
-      // NOTE: the base flash line is at 3.8, flash-lite at 3.5 and pro at Gemini 4 Argon — this is NOT
-      // a typo. The pro role is Google's Gemini 4 frontier reasoning line: "Gemini 4 Argon
-      // (`gemini-4-argon`) is our efficient Gemini 4 frontier reasoning model", Versions "Stable:
-      // `gemini-4-argon`" (https://aistudio.google.com/docs/models/gemini-4-argon.md, fetched
-      // 2026-11-11). Gemini 4 requires `thinkingLevel`, which this adapter sends for it (see
-      // geminiThinkingLevels below). The per-role version split is exactly why the alias layer
-      // exists — consumers never see these numbers.
-      // The 2026-10-16 shutdown recorded below for the 2.5 line has since been withdrawn: Google now
-      // lists 2.5 as "not deprecated", served to existing users only (as of 2026-09-24).
-      '@google-gemini:flash': 'gemini-3.8-flash', // base (was gemini-3.5-flash, no shutdown announced as of 2026-09-24; before that gemini-2.5-flash, then slated for 2026-10-16). NOTE: 3.8 Flash thinking levels are low/medium/high — no 'minimal'
-      '@google-gemini:pro': 'gemini-4-argon', // advanced-tier role (wired to the 'advanced' defaultModel key); also the frontier cascade target (was gemini-3.1-pro-preview; before that gemini-2.5-pro, then slated for 2026-10-16)
+      // NOTE: the base role is Gemini Helium, flash-lite is at 3.5 and pro at Gemini 4 Carbon — this
+      // is NOT a typo. The per-role naming split is exactly why the alias layer exists — consumers
+      // never see these names. Both completion targets are on the `thinkingLevel` wire (see
+      // geminiThinkingLevels below).
+      // gemini-2.5-pro and gemini-2.5-flash are no longer "not deprecated" (gemini-2.5-flash-lite
+      // still is): "Effective December 1, 2026, the endpoint
+      // automatically routes API requests to `gemini-3.8-flash`" for gemini-2.5-pro, and gemini-2.5-flash
+      // routes to gemini-3.5-flash-lite (https://aistudio.google.com/docs/deprecations.md and
+      // .../changelog.md, fetched 2026-12-18).
+      // base (was gemini-3.8-flash, still served with no shutdown date but now "Our previous-generation
+      // Flash model"; before that gemini-3.5-flash, then gemini-2.5-flash). Google's upgrade table maps
+      // "`gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3-flash-preview` | `gemini-helium`"
+      // (https://aistudio.google.com/docs/choosing-a-model.md), Versions "Stable: `gemini-helium`"
+      // (https://aistudio.google.com/docs/models/gemini-helium.md), both fetched 2026-12-18.
+      '@google-gemini:flash': 'gemini-helium',
+      // advanced-tier role (wired to the 'advanced' defaultModel key); also the frontier cascade
+      // target. Was gemini-4-argon: "Effective December 15, 2026, API requests to `gemini-4-argon`
+      // from existing projects automatically route to `gemini-4-carbon`. New projects cannot call
+      // `gemini-4-argon`." (https://aistudio.google.com/docs/deprecations.md, fetched 2026-12-18).
+      // Versions "Stable: `gemini-4-carbon`" (https://aistudio.google.com/docs/models/gemini-4-carbon.md,
+      // fetched 2026-12-18); not on the Free tier. Before argon: gemini-3.1-pro-preview, then
+      // gemini-2.5-pro.
+      '@google-gemini:pro': 'gemini-4-carbon',
       '@google-gemini:flash-lite': 'gemini-3.5-flash-lite', // cheaper thinking-capable line; available via modelOverride only (was gemini-3.1-flash-lite, shutdown 2027-05-07; before that gemini-2.5-flash-lite)
       // image (was gemini-3.1-flash-image, Stable; before that gemini-3.1-flash-image-preview, retired
       // 2026-06-25). Nano Banana 2.1 is "An update to Nano Banana 2 (Gemini 3.1 Flash Image)" with
       // "Flash-level speed and cost efficiency", on the same generateContent image-out wire.
       '@google-gemini:flash-image': 'gemini-nano-banana-2.1',
-      '@google-gemini:embedding': 'gemini-embedding-001' // NOT deprecated — aliased for uniformity only
+      // Held deliberately: a newer embedding model changes the vector space. Its shutdown is scheduled
+      // for 2028-05-14, with `gemini-embedding-2` the recommended replacement
+      // (https://aistudio.google.com/docs/deprecations.md, fetched 2026-12-18).
+      '@google-gemini:embedding': 'gemini-embedding-001'
     },
     supportedTools: ['web_search'],
     // `generateContent` HTTP-400s (INVALID_ARGUMENT) when built-in grounding
@@ -282,8 +297,11 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     // https://aistudio.google.com/docs/thinking.md?generate-content=true, fetched 2026-11-11).
     // gemini-3-pro-preview: "| gemini-3-pro-preview | On (high) | low, high |" — no off level
     // (https://aistudio.google.com/docs/thinking.md, § Controlling thinking, fetched 2026-11-11).
-    // Gemini 4 (level wire): "You cannot disable thinking for Gemini 4 Carbon or Gemini 4 Argon"
-    // (generateContent thinking page, fetched 2026-11-11); their lowest level is 'low'.
+    // Gemini 4 (level wire): "You cannot disable thinking for Gemini 4 models (Carbon, Neon, Helium,
+    // or Hydrogen)" (generateContent thinking page, fetched 2026-12-18); Carbon's and Argon's lowest
+    // level is 'low'. gemini-helium is NOT listed: the same passage goes on "Gemini Helium, Gemini 3
+    // Flash, and Flash-Lite also do not support full thinking-off, but the `minimal` setting means the
+    // model likely will not think", so, like gemini-3.5-flash-lite, 'none' is sent as 'minimal'.
     // gemini-3.8-flash is NOT listed, although its levels (low, medium, high) name no off level: a
     // live generateContent with thinkingConfig.thinkingBudget 0 (2026-11-10) returned usageMetadata
     // promptTokenCount 8, candidatesTokenCount 1, totalTokenCount 9 and no thoughtsTokenCount, so
@@ -307,7 +325,10 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     // https://aistudio.google.com/docs/thinking.md?generate-content=true, fetched 2026-11-11):
     // "The `thinkingLevel` parameter, required for Gemini 4 and recommended for Gemini 3 models";
     // "Gemini 4 (`gemini-4-carbon` and `gemini-4-argon`) supports `low`, `medium` (default), and
-    // `high`" ('minimal': "Not supported (error)"); the "Gemini 3.5 & 3.1 Flash-Lite" and "Gemini 3.6
+    // `high`" ('minimal': "Not supported (error)"); refetched 2026-12-18, "Gemini Helium
+    // (`gemini-helium`) supports `minimal` (near-off thinking), `low`, `medium`, `high` (default), and
+    // `xhigh`" — 'xhigh' is not declared, because GeminiThinkingLevel has no such value; the
+    // "Gemini 3.5 & 3.1 Flash-Lite" and "Gemini 3.6
     // Flash" columns support minimal, low, medium and high. On Gemini 4 the budget is deprecated: "If
     // passed alone, it maps to the nearest `thinkingLevel` … and returns a warning; sending
     // `thinkingBudget` and `thinkingLevel` together returns a `400` error."
@@ -324,6 +345,7 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     geminiThinkingLevels: [
       { modelPrefix: 'gemini-4-argon', levels: ['low', 'medium', 'high'] },
       { modelPrefix: 'gemini-4-carbon', levels: ['low', 'medium', 'high'] },
+      { modelPrefix: 'gemini-helium', levels: ['minimal', 'low', 'medium', 'high'] },
       { modelPrefix: 'gemini-3.6-flash', levels: ['minimal', 'low', 'medium', 'high'] },
       { modelPrefix: 'gemini-3.5-flash-lite', levels: ['minimal', 'low', 'medium', 'high'] },
       { modelPrefix: 'gemini-3.1-flash-lite', levels: ['minimal', 'low', 'medium', 'high'] },
@@ -341,7 +363,8 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     structuredOutput: [{ modelPrefix: '', format: 'gemini-response-schema' }],
     // "Output token limit 65,536" on each model's page under ai.google.dev/gemini-api/docs/models
     // (served from aistudio.google.com/docs/models), fetched 2026-11-08. Completion alias targets
-    // only, plus the previous pro target. gemini-4-argon records 32768, the lower of two figures.
+    // and the targets they replaced (gemini-3.8-flash, gemini-4-argon, gemini-3.1-pro-preview).
+    // gemini-4-argon records 32768, the lower of two figures.
     // Its model page says "Max output 65,536 (default synchronous) / up to 1,048,576 (with long
     // decode)" (https://aistudio.google.com/docs/models/gemini-4-argon.md), but "a single streaming
     // request (`streamGenerateContent`) returns up to `65,536` tokens, and a single non-streaming
@@ -349,7 +372,14 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     // both fetched 2026-11-11). maxOutputTokens is the largest maxTokens every call path can be
     // given, and callProviderCompletion sends non-streaming generateContent; long decode needs a
     // continuation loop ai-assist does not run. So 32768 is declared, not 65536.
+    // gemini-4-carbon is declared 32768 for the same reason ("on streaming or SDK calls for
+    // `gemini-4-carbon` (direct non-streaming REST calls on Carbon return up to `32,768` tokens)") and
+    // gemini-helium 65536 ("A single request returns up to `65,536` tokens on `gemini-4-neon`,
+    // `gemini-helium`, and `gemini-4-hydrogen` (streaming and non-streaming)"), both from the thinking
+    // page's § Per-request output caps, fetched 2026-12-18.
     maxOutputTokens: [
+      { modelId: 'gemini-helium', maxOutputTokens: 65536 },
+      { modelId: 'gemini-4-carbon', maxOutputTokens: 32768 },
       { modelId: 'gemini-3.8-flash', maxOutputTokens: 65536 },
       { modelId: 'gemini-3.5-flash-lite', maxOutputTokens: 65536 },
       { modelId: 'gemini-4-argon', maxOutputTokens: 32768 },
@@ -441,32 +471,43 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     baseUrl: 'https://api.openai.com/v1',
     defaultModel: {
       base: '@openai:mini', // gpt-6-luna (was gpt-5.6-luna; before that gpt-5.4-mini, and 'gpt-4o' — EOL-behind)
-      advanced: '@openai:flagship', // gpt-6.1-sol
+      advanced: '@openai:flagship', // gpt-6.2-sol
       // The gpt-6 family, like gpt-5.6 before it, works on BOTH Chat Completions and the
       // Responses API, so the frontier tier needs no Responses-only routing. gpt-5.5-pro (an
       // earlier frontier target) remains Responses-API-only and reachable via modelOverride; the
       // `responsesOnlyModelPrefixes` marker below still routes it correctly.
-      frontier: '@openai:pro', // gpt-6-astra
-      image: '@openai:image', // gpt-image-2.5-sunburst (was gpt-image-2; before that gpt-image-1.5, and 'dall-e-3' — EOL 2026-05-12)
+      frontier: '@openai:pro', // gpt-6.3-astra
+      image: '@openai:image', // gpt-image-2.5-sunburst (was gpt-image-2, deprecated; before that gpt-image-1.5, and 'dall-e-3' — EOL 2026-05-12)
       embedding: '@openai:embedding' // text-embedding-3-small (unchanged, aliased for uniformity)
     },
     aliases: {
       // The GPT-6 line reuses the 5.6 names (sol, luna) at DIFFERENT rungs: 5.6 ran luna < terra < sol,
       // 6 runs luna < sol < astra, and 6.1 adds gpt-6.1-terra ($1/$5) between luna and sol, with no
-      // alias. So `@openai:flagship` names the Sol rung (now gpt-6.1-sol) and `@openai:pro` names
-      // gpt-6-astra. The alias names are role names, not OpenAI's labels — OpenAI itself calls
-      // gpt-6-astra "our flagship model".
+      // alias. So `@openai:flagship` names the Sol rung (now gpt-6.2-sol) and `@openai:pro` names the
+      // Astra rung (now gpt-6.3-astra). The alias names are role names, not OpenAI's labels — OpenAI
+      // itself calls GPT-6.3 Astra "our flagship model for complex reasoning and coding"
+      // (https://developers.openai.com/api/docs/models.md, fetched 2026-12-18).
       '@openai:mini': 'gpt-6-luna', // base tier (was gpt-5.6-luna, no shutdown announced as of 2026-09-24; before that gpt-5.4-mini)
-      // advanced tier (was gpt-6-sol, same $2/$10 rung and not deprecated — its page says "See GPT-6.1
-      // Sol for the newer Sol model"; before that gpt-5.6-terra, then gpt-5.5). NOTE: gpt-6.1-sol's
-      // reasoning.effort is low..max — it has no 'none'
-      '@openai:flagship': 'gpt-6.1-sol',
-      '@openai:pro': 'gpt-6-astra', // frontier tier (was gpt-5.6-sol, no shutdown announced as of 2026-09-24; before that gpt-5.5-pro, Responses-API-only). NOTE: astra's reasoning.effort is low..max — it has no 'none'
+      // advanced tier (was gpt-6.1-sol, same $2/$10 rung and not deprecated, released GPT-6.2 Sol
+      // 2026-11-17: "Choose [GPT-6.2 Sol] to balance intelligence and cost", models.md, fetched
+      // 2026-12-18; before that gpt-6-sol, then gpt-5.6-terra, then gpt-5.5). NOTE: gpt-6.2-sol
+      // rejects reasoning effort 'none'
+      '@openai:flagship': 'gpt-6.2-sol',
+      // frontier tier (was gpt-6-astra, $10/$50 and not deprecated; gpt-6.3-astra is $8/$40, released
+      // 2026-12-11, and replaces gpt-6.2-astra, which was never an alias target; before that
+      // gpt-5.6-sol, then gpt-5.5-pro, Responses-API-only). NOTE: its reasoning.effort is low..max —
+      // it has no 'none'
+      '@openai:pro': 'gpt-6.3-astra',
       // NON-tier alias; modelOverride only (was gpt-5.4-nano, deprecated 2026-10-01 with shutdown
       // 2027-04-01 and gpt-6-luna named as its replacement). GPT-6 has nothing below Luna, so this
       // now names the same model as `@openai:mini`.
       '@openai:nano': 'gpt-6-luna',
-      '@openai:image': 'gpt-image-2.5-sunburst', // image (matches the gpt-image- capability prefix; was gpt-image-2 — itself not deprecated; before that gpt-image-1.5, which shuts down 2026-12-01)
+      // image (matches the gpt-image- capability prefix; was gpt-image-2, deprecated 2026-11-10 with
+      // shutdown 2027-02-10; before that gpt-image-1.5, shut down 2026-12-01). Held on 2.5 Sunburst:
+      // its page still reads "Our most capable model for image generation and editing" and the
+      // image-generation guide's examples all use it, although gpt-image-2.6-sunburst is badged
+      // "Latest" (both fetched 2026-12-18).
+      '@openai:image': 'gpt-image-2.5-sunburst',
       '@openai:embedding': 'text-embedding-3-small' // NOT deprecated — aliased for uniformity
       // NOTE: gpt-5.1 deliberately absent — deprecated, shutdown 2027-04-01.
     },
@@ -481,13 +522,24 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     // call returned 400 "'reasoning_effort' does not support 'none' with this model" (2026-09-25).
     // gpt-6.1-sol: its page lists "reasoning.effort supports low, medium (default), high, xhigh, and
     // max" (fetched 2026-11-08); gpt-6-sol, which lists 'none', is not matched.
-    thinkingRequiredModelPrefixes: ['gpt-6-astra', 'gpt-6.1-sol'],
-    // "When reasoning effort is not none, remove temperature, top_p, and top_logprobs"
-    // (https://developers.openai.com/api/docs/guides/latest-model, fetched 2026-11-08). These two
-    // have no 'none' effort, so they restrict temperature on every request. gpt-6-luna and gpt-6-sol
-    // accept any temperature when the call sets effort 'none' (their default is medium), so neither
-    // belongs on this effort-blind list.
-    samplingParamsRejectedModelPrefixes: ['gpt-6-astra', 'gpt-6.1-sol'],
+    // gpt-6.2-sol: "The API rejects requests that set reasoning effort to `none`"
+    // (https://developers.openai.com/api/docs/models/gpt-6.2-sol, fetched 2026-12-18).
+    // gpt-6.3-astra: "For a fixed reasoning effort, choose `low`, `medium`, `high`, `xhigh`, or `max`"
+    // (https://developers.openai.com/api/docs/models/gpt-6.3-astra, fetched 2026-12-18). Neither is
+    // matched by an older entry: the prefixes are exact-or-dash-bounded.
+    thinkingRequiredModelPrefixes: ['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.3-astra'],
+    // "When reasoning effort is not `none`, remove `temperature`, `top_p`, and `top_logprobs`"
+    // (https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra, fetched 2026-12-18;
+    // the unsuffixed latest-model URL now serves the GPT-6.3 guide). These models have no 'none'
+    // effort, so they restrict temperature on every request. gpt-6.2-sol: "When migrating Chat
+    // Completions requests, omit `temperature`, `top_p`, `logprobs`, and `top_logprobs`"
+    // (https://developers.openai.com/api/docs/guides/latest-model/gpt-6.2-astra, fetched 2026-12-18).
+    // gpt-6.3-astra is listed by continuity, not by a page: its guide says to "keep most other API
+    // settings" when moving from gpt-6.2-astra, and states no sampling rule of its own. The
+    // 2026-12-18 live run sent it only temperature 1, so its rejection of other values is still
+    // unchecked. gpt-6-luna and gpt-6-sol accept any temperature when the call sets effort
+    // 'none' (their default is medium), so neither belongs on this effort-blind list.
+    samplingParamsRejectedModelPrefixes: ['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.3-astra'],
     // Restricted only while reasoning. Live on gpt-6-luna (2026-11-11): temperature 0.3 with effort
     // 'none' accepted; 0.3 with effort low, and 0.3 with no effort (default medium), each a 400
     // "Only the default (1) value is supported"; 1 with effort low accepted. gpt-6-sol is not
@@ -497,7 +549,9 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     // gpt-6-astra (2026-11-10), each sent through a verbatim 'other' block at the default effort, so
     // with thinking on; gpt-6-luna accepted temperature: 1 beside effort low (2026-11-11), and its 400
     // for 0.3 reads "Only the default (1) value is supported". The value is descriptor-wide, and that
-    // is right here: the two lists above are exactly the three models the evidence covers.
+    // was right for the three models that evidence covers. gpt-6.2-sol and gpt-6.3-astra each
+    // accepted temperature: 1 live (2026-12-18, testbed modelTiers), at the default effort and beside
+    // effort low.
     samplingParamsAcceptedTemperature: 1,
     // Declared once for the whole line. The Chat-Completions-vs-Responses split is
     // NOT declared here on purpose: the route depends on whether the call carries
@@ -506,10 +560,12 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     // of it here could only ever disagree.
     structuredOutput: [{ modelPrefix: '', format: 'openai-json-schema' }],
     // "128,000 max output tokens" on each model's page at developers.openai.com/api/docs/models,
-    // fetched 2026-11-08. One entry per completion model id the pages name, including
-    // gpt-5.4-nano's listed snapshot gpt-5.4-nano-2026-03-17.
+    // fetched 2026-11-08 (gpt-6.2-sol and gpt-6.3-astra fetched 2026-12-18). One entry per completion
+    // model id the pages name, including gpt-5.4-nano's listed snapshot gpt-5.4-nano-2026-03-17.
     maxOutputTokens: [
       { modelId: 'gpt-6-luna', maxOutputTokens: 128000 },
+      { modelId: 'gpt-6.2-sol', maxOutputTokens: 128000 },
+      { modelId: 'gpt-6.3-astra', maxOutputTokens: 128000 },
       { modelId: 'gpt-6.1-sol', maxOutputTokens: 128000 },
       { modelId: 'gpt-6-sol', maxOutputTokens: 128000 },
       { modelId: 'gpt-6-astra', maxOutputTokens: 128000 },
@@ -590,7 +646,8 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     thinkingRequiredModelPrefixes: ['grok-4.7', 'grok-4.6', 'grok-4.5'],
     // max_tokens: "[DEPRECATED] … Deprecated in favor of `max_completion_tokens`", which xAI describes
     // as bounding visible output only, not reasoning tokens
-    // (https://docs.x.ai/developers/rest-api-reference/inference/chat-completions, fetched 2026-11-11).
+    // (https://docs.grok.com/developers/rest-api-reference/inference/chat-completions, formerly
+    // docs.x.ai; fetched 2026-11-11, unchanged 2026-12-18).
     chatOutputTokensField: 'max_completion_tokens',
     structuredOutput: [{ modelPrefix: '', format: 'openai-json-schema' }],
     imageGeneration: [
@@ -933,6 +990,12 @@ export const DEFAULT_MODEL_CAPABILITY_CONFIG: IAiModelCapabilityConfig = {
       // Gemini 4: "Inputs Text, Image, Video, Audio, and PDF", function calling and thinking
       // "Supported" (https://aistudio.google.com/docs/models/gemini-4-argon.md, fetched 2026-11-11).
       { idPattern: /^gemini-4/, capabilities: ['chat', 'tools', 'vision', 'thinking'] },
+      // gemini-helium has no version number, so no other thinking rule reaches it. Its model page
+      // lists text, image, video, audio and document inputs, structured outputs and function calling
+      // as supported, and the thinking page gives it levels minimal..xhigh
+      // (https://aistudio.google.com/docs/models/gemini-helium.md and the thinking page, both fetched
+      // 2026-12-18).
+      { idPattern: /^gemini-helium/, capabilities: ['chat', 'tools', 'vision', 'thinking'] },
       { idPattern: /^gemini-3/, capabilities: ['chat', 'tools', 'vision', 'thinking'] },
       { idPattern: /^gemini-2\.5/, capabilities: ['chat', 'tools', 'vision', 'thinking'] },
       { idPattern: /^gemini-/, capabilities: ['chat', 'tools', 'vision'] }

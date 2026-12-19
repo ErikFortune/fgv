@@ -108,7 +108,7 @@ describe('Gemini caller guards', () => {
   describe('executeClientToolTurn refuses a caller-built Gemini thinking config the provider rejects', () => {
     test.each([
       ['gemini-4-argon', { geminiThinkingBudget: 0 }, /gemini-4-argon cannot run with thinking off/],
-      ['@google-gemini:pro', { geminiThinkingBudget: 0 }, /gemini-4-argon cannot run with thinking off/],
+      ['@google-gemini:pro', { geminiThinkingBudget: 0 }, /gemini-4-carbon cannot run with thinking off/],
       [
         'gemini-3.1-pro-preview',
         { geminiThinkingBudget: 0 },
@@ -122,7 +122,7 @@ describe('Gemini caller guards', () => {
       [
         '@google-gemini:pro',
         { geminiThinkingLevel: 'minimal' as const },
-        /thinkingLevel 'minimal' is not supported by gemini-4-argon/
+        /thinkingLevel 'minimal' is not supported by gemini-4-carbon/
       ],
       [
         'gemini-2.5-pro',
@@ -142,6 +142,7 @@ describe('Gemini caller guards', () => {
     test.each([
       ['gemini-4-argon', { geminiThinkingLevel: 'low' as const }, { thinkingLevel: 'low' }],
       ['gemini-3.5-flash-lite', { geminiThinkingLevel: 'minimal' as const }, { thinkingLevel: 'minimal' }],
+      ['@google-gemini:flash', { geminiThinkingLevel: 'minimal' as const }, { thinkingLevel: 'minimal' }],
       // budget 0 turns gemini-3.8-flash's thinking off; it is not thinking-required
       ['gemini-3.8-flash', { geminiThinkingBudget: 0 }, { thinkingBudget: 0 }],
       ['gemini-3.1-pro-preview', { geminiThinkingBudget: 1024 }, { thinkingBudget: 1024 }],

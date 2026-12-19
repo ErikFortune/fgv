@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@fgv/ts-extras",
+      "comment": "ai-assist: rotate @openai:flagship to gpt-6.2-sol, @openai:pro to gpt-6.3-astra, @google-gemini:pro to gemini-4-carbon (gemini-4-argon is routed to Carbon and closed to new projects) and @google-gemini:flash to gemini-helium, with their thinking, sampling, output-limit and capability declarations. The Gemini base tier moves from the thinkingBudget wire to thinkingLevel: effort 'none' now sends 'minimal'.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@fgv/ts-extras"
+}
