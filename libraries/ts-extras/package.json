@@ -133,7 +133,7 @@
     "@types/luxon": "^3.7.6",
     "luxon": "^3.7.2",
     "mustache": "^4.2.0",
-    "papaparse": "^5.7.0",
+    "papaparse": "^5.7.2",
     "fflate": "~0.8.3",
     "@fgv/ts-json-base": "workspace:*",
     "js-yaml": "~4.3.2"
