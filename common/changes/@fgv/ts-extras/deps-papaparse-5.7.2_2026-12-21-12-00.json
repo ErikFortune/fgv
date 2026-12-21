@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@fgv/ts-extras",
+      "comment": "Raise the papaparse dependency floor to ^5.7.2 for GHSA-2m3w-6mh6-8j3w (quadratic-time parsing of quoted CSV fields).",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@fgv/ts-extras"
+}
