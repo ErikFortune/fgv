@@ -1,6 +1,6 @@
 {
   "name": "@fgv/ts-json",
-  "version": "5.2.0-1",
+  "version": "5.2.0-2",
   "description": "Typescript utilities for working with JSON",
   "files": [
     "lib",
