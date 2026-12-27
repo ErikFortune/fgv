@@ -76,7 +76,8 @@
     "@types/react": "~19.3.0",
     "typedoc": "~0.28.20",
     "typedoc-plugin-markdown": "~4.14.1",
-    "fake-indexeddb": "~6.2.7"
+    "fake-indexeddb": "~6.2.7",
+    "@fgv/ts-http-storage": "workspace:*"
   },
   "peerDependencies": {
     "@fgv/ts-extras": "workspace:*",

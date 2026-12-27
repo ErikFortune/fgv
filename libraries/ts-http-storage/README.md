@@ -34,8 +34,8 @@ app.route(
 | `GET /tree/item?path=&namespace=` | one item |
 | `GET /tree/children?path=&namespace=` | a directory's children |
 | `GET /file?path=&namespace=&encoding=` | a file's contents; `encoding` is `utf8` (default) or `base64` |
-| `PUT /file` | write a file's text contents |
-| `DELETE /file?path=&namespace=` | delete a file |
+| `PUT /file` | write a file's text contents, optionally only if `ifVersion` still matches |
+| `DELETE /file?path=&namespace=&ifVersion=` | delete a file, optionally only if `ifVersion` still matches |
 | `POST /directories` | create a directory |
 | `POST /sync` | sync a namespace |
 
@@ -45,6 +45,11 @@ authentication or authorization; mount them behind your own middleware.
 `FsStorageProviderFactory` maps each namespace to a subdirectory of `rootPath` (names are limited to
 `[a-zA-Z0-9._-]`) and creates it on first use. To store somewhere else, implement
 `IHttpStorageProvider` and `IHttpStorageProviderFactory` and pass your factory as `providers`.
+
+If more than one client can change the same files, implement `IConditionalHttpStorageProvider` as
+well, as `FsStorageProvider` does. A save or delete that names an out-of-date version is then refused
+with a 409 instead of overwriting newer changes. Pass `requireVersion: true` to refuse writes that
+name no version.
 
 On the client, point `HttpTreeAccessors.fromHttp({ baseUrl: 'https://host/storage' })` from
 `@fgv/ts-web-extras` at the mount path.

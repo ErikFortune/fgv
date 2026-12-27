@@ -51,7 +51,8 @@ describe('FsStorageProvider', () => {
     expect(fileResult.isSuccess()).toBe(true);
     expect(fileResult.orThrow()).toEqual({
       path: '/data/example.txt',
-      contents: 'hello'
+      contents: 'hello',
+      version: saveResult.orThrow().version
     });
   });
 

@@ -20,10 +20,19 @@
  * SOFTWARE.
  */
 
-import { fail, type Result, succeed } from '@fgv/ts-utils';
+import {
+  type DetailedResult,
+  fail,
+  failWithDetail,
+  type Result,
+  succeed,
+  succeedWithDetail
+} from '@fgv/ts-utils';
 
+import { isConditionalStorageProvider } from './model';
 import type {
   IHttpStorageProvider,
+  IStorageDeleteFileRequest,
   IStorageFileResponse,
   IStoragePathRequest,
   IStorageReadFileRequest,
@@ -31,6 +40,7 @@ import type {
   IStorageSyncResponse,
   IStorageTreeChildrenResponse,
   IStorageTreeItem,
+  IStorageVersionConflict,
   IStorageWriteFileRequest
 } from './model';
 import type { IHttpStorageProviderFactory } from './provider';
@@ -65,7 +75,8 @@ export class HttpStorageService {
     }
     return succeed({
       path: request.path,
-      children: childrenResult.value
+      children: childrenResult.value,
+      ...(isConditionalStorageProvider(providerResult.value) ? { versioned: true } : {})
     });
   }
 
@@ -77,20 +88,50 @@ export class HttpStorageService {
     return providerResult.value.getFile(request.path, request.encoding);
   }
 
-  public async saveFile(request: IStorageWriteFileRequest): Promise<Result<IStorageFileResponse>> {
+  /**
+   * Saves a file, conditionally if the request carries `ifVersion`.
+   * @returns The saved file, or `Failure`. The failure carries an
+   * {@link IStorageVersionConflict} detail if the file had changed.
+   */
+  public async saveFile(
+    request: IStorageWriteFileRequest
+  ): Promise<DetailedResult<IStorageFileResponse, IStorageVersionConflict>> {
+    const { path, contents, contentType, ifVersion } = request;
     const providerResult = this._getProvider(request.namespace);
     if (providerResult.isFailure()) {
-      return fail(providerResult.message);
+      return failWithDetail(providerResult.message);
     }
-    return providerResult.value.saveFile(request.path, request.contents, request.contentType);
+    const provider = providerResult.value;
+    if (ifVersion === undefined) {
+      return _withoutConflict(await provider.saveFile(path, contents, contentType));
+    }
+    if (!isConditionalStorageProvider(provider)) {
+      return failWithDetail(`${path}: storage provider does not support conditional writes`);
+    }
+    return provider.saveFileIfVersion(path, contents, ifVersion, contentType);
   }
 
-  public async deleteFile(request: IStoragePathRequest): Promise<Result<boolean>> {
+  /**
+   * Deletes a file, conditionally if the request carries `ifVersion`.
+   * @returns Whether a file was deleted, or `Failure`. The failure carries an
+   * {@link IStorageVersionConflict} detail if the file had changed.
+   */
+  public async deleteFile(
+    request: IStorageDeleteFileRequest
+  ): Promise<DetailedResult<boolean, IStorageVersionConflict>> {
+    const { path, ifVersion } = request;
     const providerResult = this._getProvider(request.namespace);
     if (providerResult.isFailure()) {
-      return fail(providerResult.message);
+      return failWithDetail(providerResult.message);
     }
-    return providerResult.value.deleteFile(request.path);
+    const provider = providerResult.value;
+    if (ifVersion === undefined) {
+      return _withoutConflict(await provider.deleteFile(path));
+    }
+    if (!isConditionalStorageProvider(provider)) {
+      return failWithDetail(`${path}: storage provider does not support conditional writes`);
+    }
+    return provider.deleteFileIfVersion(path, ifVersion);
   }
 
   public async createDirectory(request: IStoragePathRequest): Promise<Result<IStorageTreeItem>> {
@@ -112,4 +153,11 @@ export class HttpStorageService {
   private _getProvider(namespace?: string): Result<IHttpStorageProvider> {
     return this._providers.forNamespace(namespace).withErrorFormat((msg) => `provider: ${msg}`);
   }
+}
+
+/**
+ * Adapts the result of an unconditional write, which cannot conflict.
+ */
+function _withoutConflict<T>(result: Result<T>): DetailedResult<T, IStorageVersionConflict> {
+  return result.isSuccess() ? succeedWithDetail(result.value) : failWithDetail(result.message);
 }

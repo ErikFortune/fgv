@@ -5,6 +5,7 @@
 ```ts
 
 import { Converter } from '@fgv/ts-utils';
+import { DetailedResult } from '@fgv/ts-utils';
 import { Hono } from 'hono';
 import type { Logging } from '@fgv/ts-utils';
 import { Result } from '@fgv/ts-utils';
@@ -13,12 +14,14 @@ import { Result } from '@fgv/ts-utils';
 export function createStorageRoutes(options: ICreateStorageRoutesOptions): Hono;
 
 // @public
-export class FsStorageProvider implements IHttpStorageProvider {
+export class FsStorageProvider implements IConditionalHttpStorageProvider {
     constructor(rootPath: string);
     // (undocumented)
     createDirectory(itemPath: string): Promise<Result<IStorageTreeItem>>;
     // (undocumented)
     deleteFile(itemPath: string): Promise<Result<boolean>>;
+    // (undocumented)
+    deleteFileIfVersion(itemPath: string, ifVersion: StorageFileVersion): Promise<DetailedResult<boolean, IStorageVersionConflict>>;
     // (undocumented)
     getChildren(itemPath: string): Promise<Result<ReadonlyArray<IStorageTreeItem>>>;
     // (undocumented)
@@ -27,6 +30,8 @@ export class FsStorageProvider implements IHttpStorageProvider {
     getItem(itemPath: string): Promise<Result<IStorageTreeItem>>;
     // (undocumented)
     saveFile(itemPath: string, contents: string, contentType?: string): Promise<Result<IStorageFileResponse>>;
+    // (undocumented)
+    saveFileIfVersion(itemPath: string, contents: string, ifVersion: StorageFileVersion | null, contentType?: string): Promise<DetailedResult<IStorageFileResponse, IStorageVersionConflict>>;
     // (undocumented)
     sync(): Promise<Result<IStorageSyncResponse>>;
 }
@@ -43,18 +48,22 @@ export class HttpStorageService {
     constructor(providers: IHttpStorageProviderFactory);
     // (undocumented)
     createDirectory(request: IStoragePathRequest): Promise<Result<IStorageTreeItem>>;
-    // (undocumented)
-    deleteFile(request: IStoragePathRequest): Promise<Result<boolean>>;
+    deleteFile(request: IStorageDeleteFileRequest): Promise<DetailedResult<boolean, IStorageVersionConflict>>;
     // (undocumented)
     getChildren(request: IStoragePathRequest): Promise<Result<IStorageTreeChildrenResponse>>;
     // (undocumented)
     getFile(request: IStorageReadFileRequest): Promise<Result<IStorageFileResponse>>;
     // (undocumented)
     getItem(request: IStoragePathRequest): Promise<Result<IStorageTreeItem>>;
-    // (undocumented)
-    saveFile(request: IStorageWriteFileRequest): Promise<Result<IStorageFileResponse>>;
+    saveFile(request: IStorageWriteFileRequest): Promise<DetailedResult<IStorageFileResponse, IStorageVersionConflict>>;
     // (undocumented)
     sync(request: IStorageSyncRequest): Promise<Result<IStorageSyncResponse>>;
+}
+
+// @public
+export interface IConditionalHttpStorageProvider extends IHttpStorageProvider {
+    deleteFileIfVersion(path: string, ifVersion: StorageFileVersion): Promise<DetailedResult<boolean, IStorageVersionConflict>>;
+    saveFileIfVersion(path: string, contents: string, ifVersion: StorageFileVersion | null, contentType?: string): Promise<DetailedResult<IStorageFileResponse, IStorageVersionConflict>>;
 }
 
 // @public
@@ -63,6 +72,7 @@ export interface ICreateStorageRoutesOptions {
     readonly logger?: Logging.ILogger;
     // (undocumented)
     readonly providers: IHttpStorageProviderFactory;
+    readonly requireVersion?: boolean;
 }
 
 // @public
@@ -95,6 +105,14 @@ export interface IHttpStorageProviderFactory {
 }
 
 // @public
+export function isConditionalStorageProvider(provider: IHttpStorageProvider): provider is IConditionalHttpStorageProvider;
+
+// @public
+export interface IStorageDeleteFileRequest extends IStoragePathRequest {
+    readonly ifVersion?: StorageFileVersion;
+}
+
+// @public
 export interface IStorageFileResponse {
     // (undocumented)
     readonly contents: string;
@@ -103,6 +121,7 @@ export interface IStorageFileResponse {
     readonly encoding?: StorageContentEncoding;
     // (undocumented)
     readonly path: string;
+    readonly version?: StorageFileVersion;
 }
 
 // @public
@@ -136,6 +155,7 @@ export interface IStorageTreeChildrenResponse {
     readonly children: ReadonlyArray<IStorageTreeItem>;
     // (undocumented)
     readonly path: string;
+    readonly versioned?: boolean;
 }
 
 // @public
@@ -149,11 +169,25 @@ export interface IStorageTreeItem {
 }
 
 // @public
+export interface IStorageVersionConflict {
+    // (undocumented)
+    readonly code: 'version-conflict';
+    readonly currentVersion: StorageFileVersion | null;
+}
+
+// @public
+export interface IStorageVersionConflictResponse extends IStorageVersionConflict {
+    // (undocumented)
+    readonly error: string;
+}
+
+// @public
 export interface IStorageWriteFileRequest extends IStoragePathRequest {
     // (undocumented)
     readonly contents: string;
     // (undocumented)
     readonly contentType?: string;
+    readonly ifVersion?: StorageFileVersion | null;
 }
 
 // @public
@@ -169,7 +203,13 @@ export type StorageContentEncoding = 'utf8' | 'base64';
 export const storageContentEncoding: Converter<StorageContentEncoding>;
 
 // @public
+export const storageDeleteFileRequest: Converter<IStorageDeleteFileRequest>;
+
+// @public
 export const storageFileResponse: Converter<IStorageFileResponse>;
+
+// @public
+export type StorageFileVersion = string;
 
 // @public
 export type StorageItemType = 'file' | 'directory';
