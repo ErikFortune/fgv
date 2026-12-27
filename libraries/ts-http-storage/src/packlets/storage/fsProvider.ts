@@ -74,6 +74,15 @@ const fileLock: KeyedLock = new KeyedLock();
  */
 const tempSuffix: string = '.fgv-storage-tmp';
 
+/**
+ * Tests whether a name is reserved for a save's temporary files. Trailing dots and spaces
+ * are ignored, because Windows strips them, so that `x.fgv-storage-tmp.` names the same
+ * file as `x.fgv-storage-tmp` there. Such names are reserved on every platform.
+ */
+function isReservedName(name: string): boolean {
+  return name.replace(/[. ]+$/, '').endsWith(tempSuffix);
+}
+
 function toVersion(contents: string | Buffer): StorageFileVersion {
   return createHash('sha256').update(contents).digest('hex');
 }
@@ -89,8 +98,8 @@ function toVersion(contents: string | Buffer): StorageFileVersion {
  * A save writes a temporary file next to the target and renames it over the target, so
  * a failed write leaves the previous contents. If the process stops between the two
  * steps, the temporary file (named `.<name>.<uuid>.fgv-storage-tmp`) is left behind.
- * Listings leave such files out, and a path with a segment of that ending cannot be read,
- * saved, deleted or created.
+ * Listings leave such files out, and a path with a segment of that ending, ignoring
+ * trailing dots and spaces, cannot be read, saved, deleted or created.
  * @public
  */
 export class FsStorageProvider implements IConditionalHttpStorageProvider {
@@ -345,10 +354,7 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
 
   /** Tests whether any segment of a resolved path, below the root, names a temporary file. */
   private _isReserved(resolved: string): boolean {
-    return path
-      .relative(this._rootPath, resolved)
-      .split(path.sep)
-      .some((segment) => segment.endsWith(tempSuffix));
+    return path.relative(this._rootPath, resolved).split(path.sep).some(isReservedName);
   }
 
   private _resolveAbsolutePath(requestPath: string): Result<string> {
@@ -377,7 +383,7 @@ function _mapEntries(
   parentPath: string
 ): Result<ReadonlyArray<IStorageTreeItem>> {
   const normalizedParent = normalizeRequestPath(parentPath);
-  const visible = entries.filter((entry) => !entry.name.endsWith(tempSuffix));
+  const visible = entries.filter((entry) => !isReservedName(entry.name));
   const items: IStorageTreeItem[] = visible.map((entry) => {
     const isDirectory = entry.isDirectory();
     const childPath = normalizedParent === '/' ? `/${entry.name}` : `${normalizedParent}/${entry.name}`;

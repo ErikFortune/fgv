@@ -186,22 +186,24 @@ describe('conditional writes', () => {
       expect((await app.request(`/file?path=${reserved}`, { method: 'DELETE' })).status).toBe(404);
     });
 
-    test.each(['/x.fgv-storage-tmp/', '/d.fgv-storage-tmp/f.json'])(
-      'refuses a reserved name anywhere in the path: %s',
-      async (reserved) => {
-        expect(await provider.saveFile(reserved, 'x')).toFailWith(/reserved for temporary files/);
-        expect(await provider.saveFileIfVersion(reserved, 'x', null)).toFailWith(/reserved/);
-        expect(await provider.createDirectory(reserved)).toFailWith(/reserved for temporary files/);
-        expect(fs.readdirSync(rootPath)).toEqual([]);
+    test.each([
+      '/x.fgv-storage-tmp/',
+      '/d.fgv-storage-tmp/f.json',
+      '/a.json.1234.fgv-storage-tmp.',
+      '/d.fgv-storage-tmp. /f.json'
+    ])('refuses a reserved name anywhere in the path: %s', async (reserved) => {
+      expect(await provider.saveFile(reserved, 'x')).toFailWith(/reserved for temporary files/);
+      expect(await provider.saveFileIfVersion(reserved, 'x', null)).toFailWith(/reserved/);
+      expect(await provider.createDirectory(reserved)).toFailWith(/reserved for temporary files/);
+      expect(fs.readdirSync(rootPath)).toEqual([]);
 
-        const app = createStorageRoutes({ providers: new FsStorageProviderFactory({ rootPath }) });
-        const put = await app.request('/file', {
-          method: 'PUT',
-          body: JSON.stringify({ path: reserved, contents: 'x' })
-        });
-        expect(put.status).toBe(400);
-      }
-    );
+      const app = createStorageRoutes({ providers: new FsStorageProviderFactory({ rootPath }) });
+      const put = await app.request('/file', {
+        method: 'PUT',
+        body: JSON.stringify({ path: reserved, contents: 'x' })
+      });
+      expect(put.status).toBe(400);
+    });
 
     test('does not find an item reserved for temporary files', async () => {
       fs.mkdirSync(path.join(rootPath, 'd.fgv-storage-tmp'));
@@ -209,6 +211,20 @@ describe('conditional writes', () => {
       expect(await provider.getFile('/d.fgv-storage-tmp/f.json')).toFailWith(/not found/);
       expect(await provider.getItem('/d.fgv-storage-tmp')).toFailWith(/not found/);
       expect(await provider.getChildren('/d.fgv-storage-tmp')).toFailWith(/not found/);
+    });
+
+    test('does not reserve a name with the suffix in the middle', async () => {
+      await save('/a.fgv-storage-tmp.json', 'one');
+      expect(await provider.getFile('/a.fgv-storage-tmp.json')).toSucceed();
+      expect(await provider.getChildren('/')).toSucceedAndSatisfy((children) => {
+        expect(children.map((child) => child.path)).toEqual(['/a.fgv-storage-tmp.json']);
+      });
+    });
+
+    test('leaves a name that ends like a temporary file out of listings, trailing dots aside', async () => {
+      fs.writeFileSync(path.join(rootPath, '.a.txt.1234.fgv-storage-tmp.'), 'partial');
+      expect(await provider.getChildren('/')).toSucceedWith([]);
+      expect(await provider.getFile('/.a.txt.1234.fgv-storage-tmp.')).toFailWith(/not found/);
     });
 
     test('leaves a write that is in progress out of directory listings', async () => {

@@ -89,7 +89,9 @@ class VersionedServer {
     }
     const current = this.files.get(path);
     if (method === 'GET') {
-      return current ? jsonResponse({ path, ...current }) : jsonResponse({ error: 'not found' }, { status: 404 });
+      return current
+        ? jsonResponse({ path, ...current })
+        : jsonResponse({ error: 'not found' }, { status: 404 });
     }
     const ifVersion = method === 'PUT' ? body.ifVersion : url.searchParams.get('ifVersion');
     this.writes.push(`${method} ${path} ${ifVersion}`);
@@ -242,6 +244,18 @@ describe('HttpTreeAccessors with a versioned server', () => {
     });
   });
 
+  describe('without a prefix', () => {
+    test('finds only absolute paths, as the base tree does', async () => {
+      const tree = await server.open();
+      expect(tree.getItem('')).toFailWith(/not found/);
+      expect(tree.getChildren('')).toFailWith(/not found/);
+      expect(tree.getChildren('/')).toSucceedAndSatisfy((children) =>
+        expect(children.length).toBeGreaterThan(0)
+      );
+      expect(tree.deleteDirectory('/')).toFailWith(/invalid directory path/);
+    });
+  });
+
   describe('with a prefix', () => {
     test('saves and deletes under the server path, with the loaded version', async () => {
       const tree = await server.open({ prefix: '/app' });
@@ -341,6 +355,60 @@ describe('HttpTreeAccessors with a versioned server', () => {
       );
     });
 
+    test('looks up a child of the empty prefix directory, and nothing outside it', async () => {
+      server.files.clear();
+      const tree = await server.open({ prefix: '/app' });
+      const root = FileTree.FileTree.create(tree).orThrow().getDirectory('').orThrow();
+      if (!(root instanceof FileTree.DirectoryItem)) {
+        throw new Error('expected a directory item');
+      }
+      expect(root.getChild('config.json')).toSucceedWith(undefined);
+      expect(tree.getChildItem('/app', 'config.json')).toSucceedWith(undefined);
+      expect(tree.getChildItem('/', 'app')).toFailWith(/\/: not found/);
+      expect(tree.getChildItem('/', 'x')).toFailWith(/\/: not found/);
+    });
+
+    test('has every directory of a nested prefix, but only the prefix is in the tree', async () => {
+      server.files.clear();
+      const tree = await server.open({ prefix: '/a/b' });
+      expect(tree.getChildren('/a/b')).toSucceedWith([]);
+      expect(tree.getItem('/a')).toFailWith(/\/a: not found/);
+      expect(tree.getChildItem('/a', 'b')).toFailWith(/\/a: not found/);
+    });
+
+    test('keeps the prefix directory when its last file is deleted', async () => {
+      server.files.clear();
+      server.put('/only.json', 'x');
+      const tree = await server.open({ prefix: '/app' });
+      tree.deleteFile('only.json').orThrow();
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(tree.getChildren('/app')).toSucceedWith([]);
+      expect(tree.deleteDirectory('/app')).toFailWith(/\/app: the root of this tree cannot be deleted/);
+      expect(tree.deleteDirectory('/other')).toFailWith(/\/other: not found/);
+      expect(tree.getItem('/app')).toSucceed();
+    });
+
+    test('creates directories only under the prefix', async () => {
+      const tree = await server.open({ prefix: '/app' });
+      expect(tree.createDirectory('/outside')).toFailWith(/\/outside: not under \/app/);
+      expect(tree.getItem('/outside')).toFail();
+      expect(tree.createDirectory('sub')).toSucceedWith('/app/sub');
+      expect(tree.deleteDirectory('sub')).toSucceedWith(true);
+      const root = FileTree.FileTree.create(tree).orThrow().getDirectory('/app').orThrow();
+      if (!FileTree.isMutableDirectoryItem(root)) {
+        throw new Error('expected a mutable directory');
+      }
+      expect(root.createChildDirectory('child')).toSucceed();
+      expect(tree.getItem('/app/child')).toSucceed();
+    });
+
+    test("treats '/' as no prefix", async () => {
+      const tree = await server.open({ prefix: '/' });
+      expect(tree.getItem('/')).toSucceed();
+      expect(tree.getFileContents('/a.json')).toSucceedWith('a');
+      expect(tree.createDirectory('/d')).toSucceedWith('/d');
+    });
+
     test('says a file outside the prefix is not mutable', async () => {
       const tree = await server.open({ prefix: '/app' });
       expect(tree.fileIsMutable('/a.json')).toFailWithDetail(/not under \/app/, 'path-excluded');
@@ -364,7 +432,11 @@ describe('HttpTreeAccessors with a versioned server', () => {
 
     test('must be an absolute path', async () => {
       expect(
-        await HttpTreeAccessors.fromHttp({ baseUrl: 'http://localhost', fetchImpl: server.fetchImpl, prefix: 'app' })
+        await HttpTreeAccessors.fromHttp({
+          baseUrl: 'http://localhost',
+          fetchImpl: server.fetchImpl,
+          prefix: 'app'
+        })
       ).toFailWith(/app: prefix must be an absolute path/);
     });
   });
@@ -872,7 +944,7 @@ describe('HttpTreeAccessors with a versioned server', () => {
       expect(server.stored).not.toContain('abandoned');
     });
 
-    test("a change someone else made in the meantime is a conflict, and is kept", async () => {
+    test('a change someone else made in the meantime is a conflict, and is kept', async () => {
       tree.saveFileContents('/a.json', 'abandoned').orThrow();
       failBeforeServer('/a.json', 401);
       expect(await tree.syncToDisk()).toFailWith(/401/);
@@ -975,19 +1047,22 @@ describe('HttpTreeAccessors with a versioned server', () => {
     test.each<[number, RegExp]>([
       [504, /delete \/new\.json.*504/],
       [401, /delete \/new\.json.*401/]
-    ])('a later delete is kept while the check of the earlier save fails with %d', async (status, expected) => {
-      tree.saveFileContents('/new.json', 'n').orThrow();
-      loseResponse('/new.json');
-      expect(await tree.syncToDisk()).toFailWith(/504/);
-      tree.deleteFile('/new.json').orThrow();
-      server.intercept = (method) => (method === 'GET' ? textResponse('not now', { status }) : undefined);
-      expect(await tree.syncToDisk()).toFailWith(expected);
-      expect(tree.getDirtyPaths()).toEqual(['/new.json']);
-      expect(server.writes).toEqual([]);
-      server.stopIntercepting();
-      expect(await tree.syncToDisk()).toSucceed();
-      expect(server.files.has('/new.json')).toBe(false);
-    });
+    ])(
+      'a later delete is kept while the check of the earlier save fails with %d',
+      async (status, expected) => {
+        tree.saveFileContents('/new.json', 'n').orThrow();
+        loseResponse('/new.json');
+        expect(await tree.syncToDisk()).toFailWith(/504/);
+        tree.deleteFile('/new.json').orThrow();
+        server.intercept = (method) => (method === 'GET' ? textResponse('not now', { status }) : undefined);
+        expect(await tree.syncToDisk()).toFailWith(expected);
+        expect(tree.getDirtyPaths()).toEqual(['/new.json']);
+        expect(server.writes).toEqual([]);
+        server.stopIntercepting();
+        expect(await tree.syncToDisk()).toSucceed();
+        expect(server.files.has('/new.json')).toBe(false);
+      }
+    );
 
     test('a later save is not sent while the check of the earlier save fails', async () => {
       tree.saveFileContents('/a.json', 'a1').orThrow();

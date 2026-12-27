@@ -286,11 +286,14 @@ export type HttpContentEncoding = 'utf8' | 'base64';
 
 // @public
 export class HttpTreeAccessors<TCT extends string = string> extends FileTree.InMemoryTreeAccessors<TCT> implements FileTree.IPersistentFileTreeAccessors<TCT>, FileTree.IBinaryFileTreeAccessors<TCT> {
+    createDirectory(dirPath: string): Result<string>;
+    deleteDirectory(path: string): Result<boolean>;
     // (undocumented)
     deleteFile(path: string): Result<boolean>;
     fileIsMutable(path: string): DetailedResult<boolean, FileTree.SaveDetail>;
     static fromHttp<TCT extends string = string>(params: IHttpTreeParams<TCT>): Promise<Result<HttpTreeAccessors<TCT>>>;
     getAtomicWriteCapabilities(directory: string): Result<FileTree.IAtomicWriteCapabilities>;
+    getChildItem(dirPath: string, name: string): Result<FileTree.FileTreeItem<TCT> | undefined>;
     getChildren(path: string): Result<ReadonlyArray<FileTree.FileTreeItem<TCT>>>;
     getConflicts(): ReadonlyArray<IHttpTreeConflict>;
     getDirtyPaths(): string[];

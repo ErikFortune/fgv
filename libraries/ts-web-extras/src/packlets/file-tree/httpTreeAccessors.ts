@@ -68,7 +68,6 @@ interface IHttpStorageFileResponse {
  */
 export type HttpContentEncoding = 'utf8' | 'base64';
 
-
 /**
  * A file that could not be synchronized because it changed on the server after
  * this tree last loaded or saved it.
@@ -253,7 +252,8 @@ export interface IHttpTreeParams<TCT extends string = string> extends FileTree.I
  * `<prefix>/data.json` in this tree. Every method takes and reports tree paths, a relative
  * path is relative to the prefix, and only the prefix directory and what is under it are in
  * the tree: the prefix directory exists even when the server has no files, and nothing
- * outside it can be read, saved or deleted.
+ * outside it can be read, created, saved or deleted. The prefix directory is the root
+ * of the tree: deleting its last file leaves it in place, and it cannot itself be deleted.
  * @public
  */
 export class HttpTreeAccessors<TCT extends string = string>
@@ -297,7 +297,10 @@ export class HttpTreeAccessors<TCT extends string = string>
   private constructor(loaded: ILoadedFiles<TCT>, prefix: string, params: IHttpTreeParams<TCT>) {
     // The prefix is applied here rather than by the base class, so that every path this
     // tree holds is the file's full path: see `resolveAbsolutePath`.
-    super(loaded.files, { ...params, prefix: undefined });
+    super(HttpTreeAccessors._withRoot(loaded.files, prefix), { ...params, prefix: undefined });
+    if (loaded.files.length === 0 && prefix !== '') {
+      super.deleteFile(HttpTreeAccessors._rootPlaceholder(prefix)).orThrow();
+    }
     this._prefix = prefix;
     this._versions = loaded.versions;
     this._versioned = loaded.versioned;
@@ -323,20 +326,12 @@ export class HttpTreeAccessors<TCT extends string = string>
 
   /**
    * Gets an item in the tree. With a `prefix`, only the prefix directory and what is
-   * under it are in the tree, and the prefix directory exists even when the server has
-   * no files.
+   * under it are in the tree.
    * @param itemPath - Absolute path of the item.
    * @returns The item, or `Failure` if it is not in the tree.
    */
   public getItem(itemPath: string): Result<FileTree.FileTreeItem<TCT>> {
-    if (!this._isInTree(itemPath)) {
-      return fail(`${itemPath}: not found`);
-    }
-    return super
-      .getItem(itemPath)
-      .onFailure((message) =>
-        itemPath === this._prefix ? FileTree.DirectoryItem.create<TCT>(itemPath, this) : fail(message)
-      );
+    return this._isInTree(itemPath) ? super.getItem(itemPath) : fail(`${itemPath}: not found`);
   }
 
   /**
@@ -346,10 +341,20 @@ export class HttpTreeAccessors<TCT extends string = string>
    * @returns The children, or `Failure` if the directory is not in the tree.
    */
   public getChildren(path: string): Result<ReadonlyArray<FileTree.FileTreeItem<TCT>>> {
-    if (!this._isInTree(path)) {
-      return fail(`${path}: not found`);
-    }
-    return super.getChildren(path).onFailure((message) => (path === this._prefix ? succeed([]) : fail(message)));
+    return this._isInTree(path) ? super.getChildren(path) : fail(`${path}: not found`);
+  }
+
+  /**
+   * Gets a child of a directory in the tree. With a `prefix`, only the prefix directory
+   * and what is under it are in the tree.
+   * @param dirPath - Absolute path of the directory.
+   * @param name - Name of the child.
+   * @returns The child, `undefined` if the directory has no such child, or `Failure` if
+   * the directory is not in the tree.
+   */
+  public getChildItem(dirPath: string, name: string): Result<FileTree.FileTreeItem<TCT> | undefined> {
+    // A child of a directory in the tree is in the tree: names are looked up, not resolved.
+    return this._isInTree(dirPath) ? super.getChildItem(dirPath, name) : fail(`${dirPath}: not found`);
   }
 
   /**
@@ -360,15 +365,39 @@ export class HttpTreeAccessors<TCT extends string = string>
    */
   public getAtomicWriteCapabilities(directory: string): Result<FileTree.IAtomicWriteCapabilities> {
     const absolutePath = this.resolveAbsolutePath(directory);
-    if (!this._isInTree(absolutePath)) {
-      return fail(`${absolutePath}: not found`);
-    }
-    // An empty prefix directory has no entry of its own; every directory answers alike.
-    return super
-      .getAtomicWriteCapabilities(absolutePath)
-      .onFailure((message) =>
-        absolutePath === this._prefix ? super.getAtomicWriteCapabilities('/') : fail(message)
-      );
+    return this._isInTree(absolutePath)
+      ? super.getAtomicWriteCapabilities(absolutePath)
+      : fail(`${absolutePath}: not found`);
+  }
+
+  /**
+   * Creates a directory in the tree. With a `prefix`, only the prefix directory and what
+   * is under it are in the tree, so a directory cannot be created anywhere else.
+   * @param dirPath - Path of the directory.
+   * @returns The absolute path of the directory, or `Failure` if it cannot be created.
+   */
+  public createDirectory(dirPath: string): Result<string> {
+    const absolutePath = this.resolveAbsolutePath(dirPath);
+    return this._isInTree(absolutePath)
+      ? super.createDirectory(absolutePath)
+      : fail(this._outsidePrefixMessage(absolutePath));
+  }
+
+  /**
+   * Deletes an empty directory from the tree. With a `prefix`, the prefix directory is the
+   * root of the tree and cannot be deleted.
+   * @param path - Path of the directory.
+   * @returns `true` if the directory was deleted, or `Failure` if it cannot be.
+   */
+  public deleteDirectory(path: string): Result<boolean> {
+    const absolutePath = this.resolveAbsolutePath(path);
+    return this._isOnServer(absolutePath)
+      ? super.deleteDirectory(absolutePath)
+      : fail(
+          absolutePath === this._prefix
+            ? `${absolutePath}: the root of this tree cannot be deleted`
+            : `${absolutePath}: not found`
+        );
   }
 
   /**
@@ -906,7 +935,7 @@ export class HttpTreeAccessors<TCT extends string = string>
         ...(init?.headers ?? {})
       },
       ...init
-    }).catch((err: unknown) => ({ err } as const));
+    }).catch((err: unknown) => ({ err }) as const);
 
     if ('err' in response) {
       const message = response.err instanceof Error ? response.err.message : String(response.err);
@@ -1018,6 +1047,25 @@ export class HttpTreeAccessors<TCT extends string = string>
     return CryptoUtils.fromBase64Strict(response.contents).withErrorFormat(
       (message: string) => `${filePath}: malformed base64 in storage response: ${message}`
     );
+  }
+
+  /**
+   * The files to build the tree from. The prefix directory is the root of the tree, so it
+   * must exist even when the server has no files; the base class creates directories only
+   * as the parents of files, or through `createDirectory` in a mutable tree, so an empty
+   * prefixed tree is built with a placeholder file that the constructor then removes.
+   */
+  private static _withRoot<TCT extends string>(
+    files: FileTree.IInMemoryFile<TCT>[],
+    prefix: string
+  ): FileTree.IInMemoryFile<TCT>[] {
+    return files.length === 0 && prefix !== ''
+      ? [{ path: HttpTreeAccessors._rootPlaceholder(prefix), contents: '' }]
+      : files;
+  }
+
+  private static _rootPlaceholder(prefix: string): string {
+    return `${prefix}/placeholder`;
   }
 
   /**
@@ -1138,7 +1186,7 @@ export class HttpTreeAccessors<TCT extends string = string>
     const response = await fetchImpl(
       `${params.baseUrl.replace(/\/$/, '')}${resourcePath}?${search.toString()}`,
       userIdHeaders
-    ).catch((err: unknown) => ({ err } as const));
+    ).catch((err: unknown) => ({ err }) as const);
 
     if ('err' in response) {
       const message = response.err instanceof Error ? response.err.message : String(response.err);

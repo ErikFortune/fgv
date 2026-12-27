@@ -136,9 +136,9 @@ describe('HttpTreeAccessors with the ts-http-storage routes', () => {
     const tree = await open('/app');
     expect(tree.getChildren('/app')).toSucceedWith([]);
     const root = FileTree.FileTree.create(tree).orThrow().getDirectory('').orThrow();
-      if (!FileTree.isMutableDirectoryItem(root)) {
-        throw new Error('expected a mutable directory');
-      }
+    if (!FileTree.isMutableDirectoryItem(root)) {
+      throw new Error('expected a mutable directory');
+    }
     expect(root.createChildFile('first.json', 'hello')).toSucceed();
     expect(await tree.syncToDisk()).toSucceed();
     expect(stored('first.json')).toBe('hello');
