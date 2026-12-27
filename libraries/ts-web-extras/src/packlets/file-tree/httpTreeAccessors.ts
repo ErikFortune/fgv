@@ -29,6 +29,7 @@ import {
   fail,
   failWithDetail,
   Logging,
+  mapResultsAsync,
   type Result,
   succeed,
   succeedWithDetail
@@ -240,6 +241,17 @@ export interface IHttpTreeParams<TCT extends string = string> extends FileTree.I
  * dirty, while other files keep syncing, until `overwriteConflict` is called or the
  * tree is loaded again. With a server that does not support versions, the last write
  * wins.
+ *
+ * A save whose outcome is unknown, because its request failed in a way that leaves open
+ * whether the server stored it, is settled by reading the file before the file is next
+ * saved or deleted. One limit remains: a request to create a file can reach the server
+ * after that read has found the file absent. If the file was then deleted locally, the
+ * delete is skipped as unnecessary and the late create brings the file back, because the
+ * server keeps no record of deletions to refuse it with.
+ *
+ * **Paths.** With a `prefix`, a file the server holds at `/data.json` is at
+ * `<prefix>/data.json` in this tree. Every method takes and reports tree paths, a relative
+ * path is relative to the prefix, and only paths under the prefix can be saved or deleted.
  * @public
  */
 export class HttpTreeAccessors<TCT extends string = string>
@@ -247,6 +259,8 @@ export class HttpTreeAccessors<TCT extends string = string>
   implements FileTree.IPersistentFileTreeAccessors<TCT>, FileTree.IBinaryFileTreeAccessors<TCT>
 {
   private readonly _baseUrl: string;
+  /** The tree path of the server's root directory: `''` for `/`, otherwise without a trailing `/`. */
+  private readonly _prefix: string;
   private readonly _namespace: string | undefined;
   private readonly _fetchImpl: typeof fetch;
   /** Files saved locally and not yet sent, by absolute path, as is every path this class tracks. */
@@ -278,8 +292,11 @@ export class HttpTreeAccessors<TCT extends string = string>
   /** Guards against concurrent syncToDisk calls (thundering herd from autoSync). */
   private _syncPromise: Promise<Result<void>> | undefined;
 
-  private constructor(loaded: ILoadedFiles<TCT>, params: IHttpTreeParams<TCT>) {
-    super(loaded.files, params);
+  private constructor(loaded: ILoadedFiles<TCT>, prefix: string, params: IHttpTreeParams<TCT>) {
+    // The prefix is applied here rather than by the base class, so that every path this
+    // tree holds is the file's full path: see `resolveAbsolutePath`.
+    super(loaded.files, { ...params, prefix: undefined });
+    this._prefix = prefix;
     this._versions = loaded.versions;
     this._versioned = loaded.versioned;
     this._onConflict = params.onConflict;
@@ -310,11 +327,28 @@ export class HttpTreeAccessors<TCT extends string = string>
   public static async fromHttp<TCT extends string = string>(
     params: IHttpTreeParams<TCT>
   ): Promise<Result<HttpTreeAccessors<TCT>>> {
-    const filesResult = await this._loadFiles<TCT>(params, '/');
-    if (filesResult.isFailure()) {
-      return fail(filesResult.message);
-    }
-    return succeed(new HttpTreeAccessors<TCT>(filesResult.value, params));
+    return HttpTreeAccessors._normalizePrefix(params.prefix).thenOnSuccess(async (prefix) =>
+      (await this._loadFiles<TCT>(params, prefix, '/')).onSuccess((loaded) =>
+        succeed(new HttpTreeAccessors<TCT>(loaded, prefix, params))
+      )
+    );
+  }
+
+  /**
+   * Resolves paths to an absolute path in this tree. A relative path is relative to the
+   * `prefix` the tree was created with.
+   *
+   * @remarks
+   * A file the server holds at `/data.json` is at `<prefix>/data.json` in this tree, and
+   * this tree reports, tracks and accepts that path. Only paths under the prefix can be
+   * saved or deleted, because nothing else has a place on the server.
+   * @param paths - Paths to resolve.
+   * @returns The resolved absolute path.
+   */
+  public resolveAbsolutePath(...paths: string[]): string {
+    return !paths[0].startsWith('/')
+      ? super.resolveAbsolutePath(this._prefix || '/', ...paths)
+      : super.resolveAbsolutePath(...paths);
   }
 
   /**
@@ -452,7 +486,7 @@ export class HttpTreeAccessors<TCT extends string = string>
       return succeed(true);
     }
     const query = new URLSearchParams();
-    query.set('path', path);
+    query.set('path', this._serverPath(path));
     if (this._namespace) {
       query.set('namespace', this._namespace);
     }
@@ -483,14 +517,25 @@ export class HttpTreeAccessors<TCT extends string = string>
       // Deleted locally since it was saved. The deletion is synchronized separately.
       return succeed(false);
     }
+    return (await this._settleUnconfirmedSave(path))
+      .withErrorFormat((message) => `sync ${path}: ${message}`)
+      .thenOnSuccess(async (settled) => (settled ? this._saveCurrentContents(path) : succeed(false)));
+  }
+
+  /**
+   * Sends the file's contents as they are now. Read only once any earlier save is settled,
+   * so that a change made while that was being checked is the one sent.
+   * @returns `true` if the file was saved, `false` if it was set aside as a conflict or
+   * has since been deleted locally.
+   */
+  private async _saveCurrentContents(path: string): Promise<Result<boolean>> {
+    if (this.getItem(path).isFailure()) {
+      return succeed(false);
+    }
     return this.getFileContents(path)
       .withErrorFormat((message) => `${path}: ${message}`)
       .thenOnSuccess(async (contents) =>
-        (await this._settleUnconfirmedSave(path))
-          .thenOnSuccess(async (settled): Promise<Result<boolean>> =>
-            settled ? this._putFile(path, contents) : succeed(false)
-          )
-          .withErrorFormat((message) => `sync ${path}: ${message}`)
+        (await this._putFile(path, contents)).withErrorFormat((message) => `sync ${path}: ${message}`)
       );
   }
 
@@ -531,7 +576,7 @@ export class HttpTreeAccessors<TCT extends string = string>
    */
   private async _readServerFile(path: string): Promise<Result<IHttpStorageFileResponse | undefined>> {
     const query = new URLSearchParams();
-    query.set('path', path);
+    query.set('path', this._serverPath(path));
     if (this._namespace) {
       query.set('namespace', this._namespace);
     }
@@ -548,7 +593,7 @@ export class HttpTreeAccessors<TCT extends string = string>
    * @returns `true` if the file was saved, `false` if it was set aside as a conflict.
    */
   private async _putFile(path: string, contents: string): Promise<DetailedResult<boolean, IRequestFailure>> {
-    const body: Record<string, unknown> = { path, contents };
+    const body: Record<string, unknown> = { path: this._serverPath(path), contents };
     if (this._namespace) {
       body.namespace = this._namespace;
     }
@@ -572,6 +617,20 @@ export class HttpTreeAccessors<TCT extends string = string>
       this._unconfirmedSaves.set(path, contents);
     }
     return failWithDetail(result.message, result.detail);
+  }
+
+  /** Tests whether a tree path is under the prefix, and so has a place on the server. */
+  private _isOnServer(treePath: string): boolean {
+    return this._prefix === '' || treePath.startsWith(`${this._prefix}/`);
+  }
+
+  private _outsidePrefixMessage(treePath: string): string {
+    return `${treePath}: not under ${this._prefix}, so it cannot be stored on the server`;
+  }
+
+  /** The path on the server of a file at a tree path under the prefix. */
+  private _serverPath(treePath: string): string {
+    return treePath.slice(this._prefix.length);
   }
 
   /** Records the outcome of a request that the server confirmed. */
@@ -710,12 +769,15 @@ export class HttpTreeAccessors<TCT extends string = string>
   }
 
   public deleteFile(path: string): Result<boolean> {
-    const result = super.deleteFile(path);
+    const absolutePath = this.resolveAbsolutePath(path);
+    if (!this._isOnServer(absolutePath)) {
+      return fail(this._outsidePrefixMessage(absolutePath));
+    }
+    const result = super.deleteFile(absolutePath);
     if (result.isFailure()) {
       return result;
     }
 
-    const absolutePath = this.resolveAbsolutePath(path);
     this._dirtyFiles.delete(absolutePath);
     this._pendingDeletions.add(absolutePath);
 
@@ -734,12 +796,16 @@ export class HttpTreeAccessors<TCT extends string = string>
    * @returns A result indicating success or failure.
    */
   public saveFileContents(path: string, contents: string): Result<string> {
-    const result = super.saveFileContents(path, contents);
+    const absolutePath = this.resolveAbsolutePath(path);
+    if (!this._isOnServer(absolutePath)) {
+      return fail(this._outsidePrefixMessage(absolutePath));
+    }
+    const result = super.saveFileContents(absolutePath, contents);
     if (result.isFailure()) {
       return result;
     }
 
-    this._dirtyFiles.add(this.resolveAbsolutePath(path));
+    this._dirtyFiles.add(absolutePath);
     if (!this._autoSync) {
       return result;
     }
@@ -896,62 +962,87 @@ export class HttpTreeAccessors<TCT extends string = string>
   }
 
   /**
+   * Normalizes the `prefix` parameter to the tree path of the server's root directory.
+   */
+  private static _normalizePrefix(prefix: string | undefined): Result<string> {
+    if (prefix !== undefined && !prefix.startsWith('/')) {
+      return fail(`${prefix}: prefix must be an absolute path`);
+    }
+    return succeed((prefix ?? '').replace(/\/+$/, ''));
+  }
+
+  /**
    * Loads files from the HTTP backend for the specified directory path.
    * @param params - Configuration parameters for the HTTP tree accessors.
-   * @param directoryPath - The path to the directory to load files from.
-   * @returns A promise that resolves to a result containing the loaded files or an error message.
+   * @param prefix - The tree path of the server's root directory.
+   * @param directoryPath - The server path of the directory to load files from.
+   * @returns A promise that resolves to a result containing the loaded files, by tree
+   * path, or an error message.
    */
   private static async _loadFiles<TCT extends string = string>(
     params: IHttpTreeParams<TCT>,
+    prefix: string,
     directoryPath: string
   ): Promise<Result<ILoadedFiles<TCT>>> {
-    const childrenResult = await this._requestWithParams(params, '/tree/children', treeChildrenResponse, {
-        path: directoryPath,
-        namespace: params.namespace
-      }
+    const listing = await this._requestWithParams(params, '/tree/children', treeChildrenResponse, {
+      path: directoryPath,
+      namespace: params.namespace
+    });
+    return listing.thenOnSuccess(async ({ children, versioned }) =>
+      (
+        await mapResultsAsync(
+          children,
+          async (item) =>
+            item.type === 'directory'
+              ? this._loadFiles<TCT>(params, prefix, item.path)
+              : this._loadFile<TCT>(params, prefix, item.path),
+          // One at a time, in listing order, as a server may expect.
+          { concurrency: 1 }
+        )
+      ).onSuccess((loaded) =>
+        succeed({
+          files: loaded.flatMap((one) => one.files),
+          versions: new Map(loaded.flatMap((one) => [...one.versions])),
+          versioned: versioned === true
+        })
+      )
     );
-    if (childrenResult.isFailure()) {
-      return fail(childrenResult.message);
-    }
+  }
 
-    const allFiles: FileTree.IInMemoryFile<TCT>[] = [];
-    const versions: Map<string, string> = new Map();
-
-    for (const item of childrenResult.value.children) {
-      if (item.type === 'directory') {
-        const nestedResult = await this._loadFiles<TCT>(params, item.path);
-        if (nestedResult.isFailure()) {
-          return fail(nestedResult.message);
-        }
-        allFiles.push(...nestedResult.value.files);
-        nestedResult.value.versions.forEach((version, path) => versions.set(path, version));
-      } else {
-        const fileResult = await this._requestWithParams(params, '/file', fileResponse, {
-          path: item.path,
-          namespace: params.namespace,
-          encoding: params.contentEncoding
-        });
-        if (fileResult.isFailure()) {
-          return fail(fileResult.message);
-        }
-
-        const contentType = params.inferContentType?.(item.path, fileResult.value.contentType).orDefault();
-        const decoded = HttpTreeAccessors._decodeContents(item.path, fileResult.value);
-        if (decoded.isFailure()) {
-          return fail(decoded.message);
-        }
-        if (fileResult.value.version !== undefined) {
-          versions.set(item.path, fileResult.value.version);
-        }
-        allFiles.push({
-          path: item.path,
-          contents: decoded.value,
-          contentType
-        });
-      }
-    }
-
-    return succeed({ files: allFiles, versions, versioned: childrenResult.value.versioned === true });
+  /**
+   * Loads one file from the HTTP backend.
+   * @param params - Configuration parameters for the HTTP tree accessors.
+   * @param prefix - The tree path of the server's root directory.
+   * @param serverPath - The server path of the file.
+   * @returns A promise that resolves to a result containing the file, by tree path, or an
+   * error message.
+   */
+  private static async _loadFile<TCT extends string = string>(
+    params: IHttpTreeParams<TCT>,
+    prefix: string,
+    serverPath: string
+  ): Promise<Result<ILoadedFiles<TCT>>> {
+    const treePath = `${prefix}/${serverPath.replace(/^\/+/, '')}`;
+    const response = await this._requestWithParams(params, '/file', fileResponse, {
+      path: serverPath,
+      namespace: params.namespace,
+      encoding: params.contentEncoding
+    });
+    return response.onSuccess((file) =>
+      HttpTreeAccessors._decodeContents(serverPath, file).onSuccess((contents) =>
+        succeed({
+          files: [
+            {
+              path: treePath,
+              contents,
+              contentType: params.inferContentType?.(serverPath, file.contentType).orDefault()
+            }
+          ],
+          versions: new Map(file.version === undefined ? [] : [[treePath, file.version]]),
+          versioned: false
+        })
+      )
+    );
   }
 
   /**

@@ -162,6 +162,30 @@ describe('conditional writes', () => {
       expect(fs.statSync(path.join(rootPath, 'dir')).isDirectory()).toBe(true);
     });
 
+    test('refuses to save or delete a name reserved for temporary files', async () => {
+      const reserved = '/a.txt.1234.fgv-storage-tmp';
+      fs.writeFileSync(path.join(rootPath, reserved), 'partial');
+      expect(await provider.saveFile(reserved, 'x')).toFailWith(/reserved for temporary files/);
+      expect(await provider.saveFileIfVersion(reserved, 'x', null)).toFailWithDetail(
+        /reserved for temporary files/,
+        undefined
+      );
+      expect(await provider.deleteFile(reserved)).toFailWith(/reserved for temporary files/);
+      expect(await provider.deleteFileIfVersion(reserved, 'v')).toFailWithDetail(
+        /reserved for temporary files/,
+        undefined
+      );
+      expect(fs.readFileSync(path.join(rootPath, reserved), 'utf8')).toBe('partial');
+
+      const app = createStorageRoutes({ providers: new FsStorageProviderFactory({ rootPath }) });
+      const put = await app.request('/file', {
+        method: 'PUT',
+        body: JSON.stringify({ path: reserved, contents: 'x' })
+      });
+      expect(put.status).toBe(400);
+      expect((await app.request(`/file?path=${reserved}`, { method: 'DELETE' })).status).toBe(404);
+    });
+
     test('leaves a write that is in progress out of directory listings', async () => {
       await save('/a.txt', 'one');
       fs.writeFileSync(path.join(rootPath, '.a.txt.1234.fgv-storage-tmp'), 'partial');

@@ -241,6 +241,120 @@ describe('HttpTreeAccessors with a versioned server', () => {
     });
   });
 
+  describe('with a prefix', () => {
+    test('saves and deletes under the server path, with the loaded version', async () => {
+      const tree = await server.open({ prefix: '/app' });
+      expect(tree.getFileContents('/app/a.json')).toSucceedWith('a');
+      tree.saveFileContents('a.json', 'a1').orThrow();
+      tree.saveFileContents('/app/b.json', 'b1').orThrow();
+      tree.saveFileContents('/app/d/c.json', 'c').orThrow();
+      expect(tree.getDirtyPaths()).toEqual(['/app/a.json', '/app/b.json', '/app/d/c.json']);
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(server.writes).toEqual(['PUT /a.json v1', 'PUT /b.json v2', 'PUT /d/c.json null']);
+      tree.deleteFile('b.json').orThrow();
+      expect(tree.getDirtyPaths()).toEqual(['/app/b.json']);
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(server.writes[3]).toBe('DELETE /b.json v4');
+      expect(tree.isDirty()).toBe(false);
+
+      const reloaded = await server.open({ prefix: '/app/' });
+      expect(reloaded.getFileContents('/app/a.json')).toSucceedWith('a1');
+      expect(reloaded.getFileContents('a.json')).toSucceedWith('a1');
+      expect(reloaded.getItem('/app/b.json')).toFail();
+      expect(reloaded.getItem('/app/app/a.json')).toFail();
+    });
+
+    test('reports and resolves a conflict by its path in the tree', async () => {
+      const onConflict = jest.fn();
+      const tree = await server.open({ prefix: '/app', onConflict });
+      server.put('/a.json', 'newer');
+      tree.saveFileContents('a.json', 'mine').orThrow();
+      expect(await tree.syncToDisk()).toFailWith(/changed on the server: \/app\/a\.json$/);
+      expect(tree.getConflicts()).toEqual([{ path: '/app/a.json', currentVersion: 'v3' }]);
+      expect(onConflict).toHaveBeenCalledWith({ path: '/app/a.json', currentVersion: 'v3' });
+      expect(await tree.overwriteConflict('a.json')).toSucceedWith('/app/a.json');
+      expect(server.contentsOf('/a.json')).toBe('mine');
+      expect(server.writes).toEqual(['PUT /a.json v1', 'PUT /a.json v3']);
+    });
+
+    test('checks an earlier save at the server path', async () => {
+      const tree = await server.open({ prefix: '/app' });
+      tree.saveFileContents('/app/a.json', 'abandoned').orThrow();
+      server.intercept = (method) => {
+        if (method !== 'PUT') {
+          return undefined;
+        }
+        server.stopIntercepting();
+        return textResponse('session expired', { status: 401 });
+      };
+      expect(await tree.syncToDisk()).toFailWith(/sync \/app\/a\.json: HTTP 401/);
+      tree.deleteFile('/app/a.json').orThrow();
+      server.requests.splice(0);
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(server.requests).toEqual(['GET /a.json', 'DELETE /a.json', 'POST /sync']);
+      expect(server.files.has('/a.json')).toBe(false);
+    });
+
+    test('refuses to save or delete a file outside the prefix', async () => {
+      const tree = await server.open({ prefix: '/app' });
+      expect(tree.saveFileContents('/a.json', 'x')).toFailWith(/\/a\.json: not under \/app/);
+      expect(tree.deleteFile('/a.json')).toFailWith(/\/a\.json: not under \/app/);
+      expect(tree.isDirty()).toBe(false);
+    });
+
+    test('must be an absolute path', async () => {
+      expect(
+        await HttpTreeAccessors.fromHttp({ baseUrl: 'http://localhost', fetchImpl: server.fetchImpl, prefix: 'app' })
+      ).toFailWith(/app: prefix must be an absolute path/);
+    });
+  });
+
+  describe('a change made while an earlier save is being checked', () => {
+    let tree: HttpTreeAccessors;
+
+    /** Fails the next save, then runs a change while the next check of it is in flight. */
+    function changeDuringCheck(change: () => void): void {
+      server.intercept = (method) => {
+        if (method !== 'PUT') {
+          return undefined;
+        }
+        server.intercept = (checkMethod) => {
+          if (checkMethod === 'GET') {
+            server.stopIntercepting();
+            change();
+          }
+          return undefined;
+        };
+        return textResponse('session expired', { status: 401 });
+      };
+    }
+
+    beforeEach(async () => {
+      tree = await server.open();
+    });
+
+    test('a deletion is not overtaken by the contents read before it', async () => {
+      tree.saveFileContents('/a.json', 'abandoned').orThrow();
+      changeDuringCheck(() => tree.deleteFile('/a.json').orThrow());
+      expect(await tree.syncToDisk()).toFailWith(/401/);
+      tree.saveFileContents('/a.json', 'stale').orThrow();
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(server.stored).not.toContain('stale');
+      expect(server.files.has('/a.json')).toBe(false);
+      expect(server.writes).toEqual(['DELETE /a.json v1']);
+    });
+
+    test('an edit is sent instead of the contents read before it', async () => {
+      tree.saveFileContents('/a.json', 'abandoned').orThrow();
+      changeDuringCheck(() => tree.saveFileContents('/a.json', 'newest').orThrow());
+      expect(await tree.syncToDisk()).toFailWith(/401/);
+      tree.saveFileContents('/a.json', 'stale').orThrow();
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(server.stored).not.toContain('stale');
+      expect(server.contentsOf('/a.json')).toBe('newest');
+    });
+  });
+
   describe('reading versions from responses', () => {
     test('fails to load from a server whose listing reports versions in the wrong shape', async () => {
       server.intercept = (method, path) =>

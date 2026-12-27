@@ -93,8 +93,10 @@ describe('HttpTreeAccessors with the ts-http-storage routes', () => {
     return saves;
   }
 
-  async function open(): Promise<HttpTreeAccessors> {
-    return (await HttpTreeAccessors.fromHttp({ baseUrl: 'http://storage.test', fetchImpl, mutable: true })).orThrow();
+  async function open(prefix?: string): Promise<HttpTreeAccessors> {
+    return (
+      await HttpTreeAccessors.fromHttp({ baseUrl: 'http://storage.test', fetchImpl, mutable: true, prefix })
+    ).orThrow();
   }
 
   async function seed(file: string, contents: string): Promise<void> {
@@ -102,6 +104,32 @@ describe('HttpTreeAccessors with the ts-http-storage routes', () => {
     tree.saveFileContents(`/${file}`, contents).orThrow();
     (await tree.syncToDisk()).orThrow();
   }
+
+  test('with a prefix, saves and deletes the server files and reloads them in place', async () => {
+    await seed('a.json', 'start');
+    await seed('b.json', 'start');
+    const tree = await open('/app');
+    const saves = recordSaves();
+    tree.saveFileContents('a.json', 'relative').orThrow();
+    tree.saveFileContents('/app/c.json', 'absolute').orThrow();
+    tree.deleteFile('/app/b.json').orThrow();
+    expect(await tree.syncToDisk()).toSucceed();
+
+    expect(saves.map((body) => JSON.parse(body))).toEqual([
+      { path: '/a.json', contents: 'relative', ifVersion: expect.any(String) },
+      { path: '/c.json', contents: 'absolute', ifVersion: null }
+    ]);
+    expect(stored('a.json')).toBe('relative');
+    expect(stored('c.json')).toBe('absolute');
+    expect(stored('b.json')).toBeUndefined();
+    expect(fs.existsSync(path.join(rootPath, 'default', 'app'))).toBe(false);
+
+    const reloaded = await open('/app');
+    expect(reloaded.getFileContents('/app/a.json')).toSucceedWith('relative');
+    expect(reloaded.getFileContents('c.json')).toSucceedWith('absolute');
+    expect(reloaded.getItem('/app/b.json')).toFail();
+    expect(reloaded.getItem('/app/app/a.json')).toFail();
+  });
 
   test('a stale save is refused as a conflict and the newer file is kept', async () => {
     await seed('a.json', 'start');

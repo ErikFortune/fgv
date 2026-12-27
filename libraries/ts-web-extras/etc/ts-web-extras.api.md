@@ -294,6 +294,7 @@ export class HttpTreeAccessors<TCT extends string = string> extends FileTree.InM
     getDirtyPaths(): string[];
     isDirty(): boolean;
     overwriteConflict(path: string): Promise<Result<string>>;
+    resolveAbsolutePath(...paths: string[]): string;
     saveFileContents(path: string, contents: string): Result<string>;
     syncToDisk(): Promise<Result<void>>;
 }

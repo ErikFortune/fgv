@@ -85,6 +85,11 @@ function toVersion(contents: string | Buffer): StorageFileVersion {
  * A file's version is a hash of its contents. The check and the write are one step
  * with respect to every `FsStorageProvider` in this process. Another process that
  * writes to the same directory can still get between them.
+ *
+ * A save writes a temporary file next to the target and renames it over the target, so
+ * a failed write leaves the previous contents. If the process stops between the two
+ * steps, the temporary file (named `.<name>.<uuid>.fgv-storage-tmp`) is left behind.
+ * Listings leave such files out, and names with that ending cannot be saved or deleted.
  * @public
  */
 export class FsStorageProvider implements IConditionalHttpStorageProvider {
@@ -166,7 +171,7 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
     contents: string,
     contentType?: string
   ): Promise<Result<IStorageFileResponse>> {
-    const resolved = this._resolveAbsolutePath(itemPath);
+    const resolved = this._resolveWritablePath(itemPath);
     if (resolved.isFailure()) {
       return fail(resolved.message);
     }
@@ -182,7 +187,7 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
     ifVersion: StorageFileVersion | null,
     contentType?: string
   ): Promise<DetailedResult<IStorageFileResponse, IStorageVersionConflict>> {
-    const resolved = this._resolveAbsolutePath(itemPath);
+    const resolved = this._resolveWritablePath(itemPath);
     if (resolved.isFailure()) {
       return failWithDetail(resolved.message);
     }
@@ -200,7 +205,7 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
   }
 
   public async deleteFile(itemPath: string): Promise<Result<boolean>> {
-    const resolved = this._resolveAbsolutePath(itemPath);
+    const resolved = this._resolveWritablePath(itemPath);
     if (resolved.isFailure()) {
       return fail(resolved.message);
     }
@@ -222,7 +227,7 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
     itemPath: string,
     ifVersion: StorageFileVersion
   ): Promise<DetailedResult<boolean, IStorageVersionConflict>> {
-    const resolved = this._resolveAbsolutePath(itemPath);
+    const resolved = this._resolveWritablePath(itemPath);
     if (resolved.isFailure()) {
       return failWithDetail(resolved.message);
     }
@@ -313,6 +318,17 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
       await fsp.rm(tempPath, { force: true }).catch(() => undefined);
       return failWithDetail(`${itemPath}: ${_toMessage(err)}`);
     }
+  }
+
+  /**
+   * Resolves the path of a file to save or delete. Names that end like a save's temporary
+   * file are refused, because listings leave them out.
+   */
+  private _resolveWritablePath(requestPath: string): Result<string> {
+    if (requestPath.endsWith(tempSuffix)) {
+      return fail(`${requestPath}: names ending in ${tempSuffix} are reserved for temporary files`);
+    }
+    return this._resolveAbsolutePath(requestPath);
   }
 
   private _resolveAbsolutePath(requestPath: string): Result<string> {

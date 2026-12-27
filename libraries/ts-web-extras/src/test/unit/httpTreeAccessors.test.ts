@@ -556,7 +556,7 @@ describe('HttpTreeAccessors', () => {
         })
       ).orThrow();
 
-      jest.spyOn(accessors, 'getFileContents').mockImplementation(() => {
+      jest.spyOn(accessors, 'getItem').mockImplementation(() => {
         throw new Error('simulated throw');
       });
 
