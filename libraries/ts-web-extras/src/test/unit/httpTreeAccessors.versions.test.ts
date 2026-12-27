@@ -617,6 +617,30 @@ describe('HttpTreeAccessors with a versioned server', () => {
       expect(tree.isDirty()).toBe(false);
     });
 
+    test('reports every failed end of a sync, even after a failure stops mattering', async () => {
+      const tree = await server.open();
+      let ends = 0;
+      server.intercept = (method, path) => {
+        if (method === 'PUT' && path === '/x.json') {
+          return jsonResponse({ error: 'too large' }, { status: 422 });
+        }
+        if (method === 'POST' && path === '/sync') {
+          ends++;
+          if (ends === 1) {
+            tree.deleteFile('/x.json').orThrow();
+            tree.saveFileContents('/c.json', 'c2').orThrow();
+          }
+          return textResponse(`end ${ends} refused`, { status: 400 });
+        }
+        return undefined;
+      };
+      tree.saveFileContents('/x.json', 'x1').orThrow();
+      tree.saveFileContents('/c.json', 'c1').orThrow();
+      expect(await tree.syncToDisk()).toFailWith(/^[^;]*end 1 refused[^;]*; [^;]*end 2 refused[^;]*$/);
+      expect(ends).toBe(2);
+      expect(server.contentsOf('/c.json')).toBe('c2');
+    });
+
     test('still reports the failure of another file once a refused file is deleted', async () => {
       const tree = await server.open();
       server.intercept = (method, path) => {

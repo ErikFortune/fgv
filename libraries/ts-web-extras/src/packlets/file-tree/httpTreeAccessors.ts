@@ -515,6 +515,7 @@ export class HttpTreeAccessors<TCT extends string = string>
     const failures = new Map<string, string>();
     const failedDeletions = new Set<string>();
     const failedSaves = new Set<string>();
+    let endsSent = 0;
     this._heldDeletions = failedDeletions;
     this._heldSaves = failedSaves;
     this._changedSinceHeld.clear();
@@ -560,8 +561,9 @@ export class HttpTreeAccessors<TCT extends string = string>
 
       // The end of a sync is sent only when a file was saved or deleted on the server.
       if (anyWritten) {
+        endsSent++;
         (await this._sendSync()).onFailure((message) => {
-          failures.set(`end ${failures.size}`, message);
+          failures.set(`end ${endsSent}`, message);
           return fail(message);
         });
       }
