@@ -20,8 +20,19 @@
  * SOFTWARE.
  */
 
-import { DetailedResult, fail, type Result, succeed, succeedWithDetail, Logging } from '@fgv/ts-utils';
-import { FileTree } from '@fgv/ts-json-base';
+import {
+  captureResult,
+  type Converter,
+  Converters,
+  DetailedResult,
+  fail,
+  failWithDetail,
+  Logging,
+  type Result,
+  succeed,
+  succeedWithDetail
+} from '@fgv/ts-utils';
+import { Converters as JsonConverters, FileTree } from '@fgv/ts-json-base';
 import { CryptoUtils } from '@fgv/ts-extras';
 
 interface IHttpStorageTreeItem {
@@ -33,6 +44,7 @@ interface IHttpStorageTreeItem {
 interface IHttpStorageTreeChildrenResponse {
   readonly path: string;
   readonly children: ReadonlyArray<IHttpStorageTreeItem>;
+  readonly versioned?: boolean;
 }
 
 interface IHttpStorageFileResponse {
@@ -40,6 +52,7 @@ interface IHttpStorageFileResponse {
   readonly contents: string;
   readonly contentType?: string;
   readonly encoding?: HttpContentEncoding;
+  readonly version?: string;
 }
 
 /**
@@ -55,6 +68,47 @@ export type HttpContentEncoding = 'utf8' | 'base64';
 
 interface IHttpStorageSyncResponse {
   readonly synced: number;
+}
+
+/**
+ * A file that could not be synchronized because it changed on the server after
+ * this tree last loaded or saved it.
+ * @public
+ */
+export interface IHttpTreeConflict {
+  /** Absolute path of the file. */
+  readonly path: string;
+
+  /** The file's version on the server, or `null` if it was deleted there. */
+  // eslint-disable-next-line @rushstack/no-new-null -- JSON null on the wire means the file does not exist
+  readonly currentVersion: string | null;
+}
+
+/** Body of the server's 409 response. Mirrors `IStorageVersionConflictResponse` in `@fgv/ts-http-storage`. */
+interface IHttpStorageConflictResponse {
+  readonly code: 'version-conflict';
+  // eslint-disable-next-line @rushstack/no-new-null -- JSON null on the wire means the file does not exist
+  readonly currentVersion: string | null;
+}
+
+const conflictResponse: Converter<IHttpStorageConflictResponse> = JsonConverters.stringifiedJson(
+  Converters.object<IHttpStorageConflictResponse>({
+    code: Converters.literal('version-conflict'),
+    currentVersion: Converters.oneOf<string | null>([Converters.string, Converters.literal(null)])
+  })
+);
+
+/** Why a request failed: the HTTP status, absent if there was no response, and the response body. */
+interface IRequestFailure {
+  readonly status?: number;
+  readonly body?: string;
+}
+
+/** Files loaded from the server, with the versions it reported. */
+interface ILoadedFiles<TCT extends string> {
+  readonly files: FileTree.IInMemoryFile<TCT>[];
+  readonly versions: Map<string, string>;
+  readonly versioned: boolean;
 }
 
 function normalizeFetch(fetchImpl?: typeof fetch): typeof fetch {
@@ -96,6 +150,19 @@ export interface IHttpTreeParams<TCT extends string = string> extends FileTree.I
    * for, so such a server degrades to today's behavior rather than to garbage.
    */
   readonly contentEncoding?: HttpContentEncoding;
+
+  /**
+   * Called when the server refuses to save or delete a file because it changed
+   * after this tree last loaded or saved it. Also called for a file already in
+   * conflict each time a further local change to it cannot be saved.
+   *
+   * @remarks
+   * Use this to tell the user, because the sync that finds a conflict may be an
+   * automatic one that no caller is waiting for. See
+   * {@link HttpTreeAccessors.getConflicts | getConflicts} and
+   * {@link HttpTreeAccessors.overwriteConflict | overwriteConflict}.
+   */
+  readonly onConflict?: (conflict: IHttpTreeConflict) => void;
 }
 
 /**
@@ -136,6 +203,13 @@ export interface IHttpTreeParams<TCT extends string = string> extends FileTree.I
  * Byte *writes* remain unsupported: `syncToDisk()` still sends `contents` as UTF-8
  * text, so bytes that are not valid UTF-8 could not survive the round trip. The
  * read direction is byte-faithful; the write direction is not yet.
+ *
+ * **Concurrent changes.** When the server supports versions, every save and delete is
+ * conditional on the file being unchanged since this tree last loaded or saved it. A
+ * file that has changed is not overwritten. It is set aside as a conflict and stays
+ * dirty, while other files keep syncing, until `overwriteConflict` is called or the
+ * tree is loaded again. With a server that does not support versions, the last write
+ * wins.
  * @public
  */
 export class HttpTreeAccessors<TCT extends string = string>
@@ -150,12 +224,26 @@ export class HttpTreeAccessors<TCT extends string = string>
   private readonly _autoSync: boolean;
   private readonly _userId: string | undefined;
   private readonly _logger: Logging.LogReporter<unknown>;
+  private readonly _onConflict: ((conflict: IHttpTreeConflict) => void) | undefined;
+
+  /** Whether the server supports conditional writes. */
+  private readonly _versioned: boolean;
+  /** Last known server version of each file, by absolute path. */
+  private readonly _versions: Map<string, string>;
+  private readonly _conflicts: Map<string, IHttpTreeConflict> = new Map();
+  /** Conflicts found since the last explicit `syncToDisk`, which must report them. */
+  private readonly _unreportedConflicts: Set<string> = new Set();
+  /** Files taken from the dirty sets by the sync that is running. */
+  private readonly _inFlight: Set<string> = new Set();
 
   /** Guards against concurrent syncToDisk calls (thundering herd from autoSync). */
   private _syncPromise: Promise<Result<void>> | undefined;
 
-  private constructor(files: FileTree.IInMemoryFile<TCT>[], params: IHttpTreeParams<TCT>) {
-    super(files, params);
+  private constructor(loaded: ILoadedFiles<TCT>, params: IHttpTreeParams<TCT>) {
+    super(loaded.files, params);
+    this._versions = loaded.versions;
+    this._versioned = loaded.versioned;
+    this._onConflict = params.onConflict;
     this._baseUrl = params.baseUrl.replace(/\/$/, '');
     this._namespace = params.namespace;
     this._fetchImpl = normalizeFetch(params.fetchImpl);
@@ -166,7 +254,7 @@ export class HttpTreeAccessors<TCT extends string = string>
 
   private async _runAutoSyncTask(path: string): Promise<void> {
     try {
-      const result = await this.syncToDisk();
+      const result = await this._sync();
       if (result.isFailure()) {
         this._logger.error(`Auto-sync failed for ${path}: ${result.message}`);
       }
@@ -198,17 +286,34 @@ export class HttpTreeAccessors<TCT extends string = string>
    * This prevents the thundering herd that occurs when autoSync fires
    * for every file written during a bulk operation (e.g. restore).
    *
+   * Fails if any change could not be saved because the file changed on the server,
+   * including a conflict that an automatic sync found since the last call. A conflict
+   * that has been reported once does not fail later calls unless the file is changed
+   * again, so it does not hide the outcome of saving other files.
+   *
    * @returns A promise that resolves to a result indicating success or failure.
    */
   public async syncToDisk(): Promise<Result<void>> {
-    if (this._syncPromise) {
-      // Wait for the in-flight sync — it drains the queue in a loop,
-      // so any items added before it finishes will be included.
-      return this._syncPromise;
+    const result = await this._sync();
+    const unreported = [...this._unreportedConflicts];
+    this._unreportedConflicts.clear();
+    return result.isSuccess() && unreported.length > 0 ? this._conflictFailure(unreported) : result;
+  }
+
+  private async _sync(): Promise<Result<void>> {
+    while (this._syncPromise) {
+      // The in-flight sync drains the queue in a loop, so it normally includes
+      // changes made before it finishes. A change that arrives after its last
+      // drain is still pending when it completes, and needs another pass.
+      const result = await this._syncPromise;
+      if (result.isFailure() || (this._dirtyFiles.size === 0 && this._pendingDeletions.size === 0)) {
+        return result;
+      }
     }
 
     this._syncPromise = this._doSync().finally(() => {
       this._syncPromise = undefined;
+      this._inFlight.clear();
     });
     return this._syncPromise;
   }
@@ -221,6 +326,7 @@ export class HttpTreeAccessors<TCT extends string = string>
     // arrive during the async gaps and must be picked up before
     // we return.
     let didWork = false;
+    const conflicted: Set<string> = new Set();
     while (this._dirtyFiles.size > 0 || this._pendingDeletions.size > 0) {
       didWork = true;
       // Snapshot and clear so that changes arriving during the async
@@ -229,24 +335,48 @@ export class HttpTreeAccessors<TCT extends string = string>
       const dirty = new Set(this._dirtyFiles);
       this._pendingDeletions.clear();
       this._dirtyFiles.clear();
+      for (const path of [...deletions, ...dirty]) {
+        this._inFlight.add(path);
+      }
 
       for (const path of deletions) {
+        if (this._reportIfInConflict(path)) {
+          conflicted.add(path);
+          continue;
+        }
+        const version = this._getVersion(path);
+        if (this._versioned && version === undefined) {
+          // The server has no such file: it was created and deleted between syncs.
+          continue;
+        }
         const query = new URLSearchParams();
         query.set('path', path);
         if (this._namespace) {
           query.set('namespace', this._namespace);
+        }
+        if (version !== undefined) {
+          query.set('ifVersion', version);
         }
 
         const deleteResult = await this._requestWithRetry<{ deleted: boolean }>(`/file?${query.toString()}`, {
           method: 'DELETE'
         });
         if (deleteResult.isFailure()) {
+          if (this._recordConflict(path, deleteResult.detail)) {
+            conflicted.add(path);
+            continue;
+          }
           this._restoreUnsynced(deletions, dirty);
           return fail(`delete ${path}: ${deleteResult.message}`);
         }
+        this._setVersion(path, undefined);
       }
 
       for (const path of dirty) {
+        if (this._reportIfInConflict(path)) {
+          conflicted.add(path);
+          continue;
+        }
         const contentsResult = this.getFileContents(path);
         if (contentsResult.isFailure()) {
           this._restoreUnsynced(deletions, dirty);
@@ -260,15 +390,23 @@ export class HttpTreeAccessors<TCT extends string = string>
         if (this._namespace) {
           body.namespace = this._namespace;
         }
+        if (this._versioned) {
+          body.ifVersion = this._getVersion(path) ?? null;
+        }
 
         const saveResult = await this._requestWithRetry<IHttpStorageFileResponse>('/file', {
           method: 'PUT',
           body: JSON.stringify(body)
         });
         if (saveResult.isFailure()) {
+          if (this._recordConflict(path, saveResult.detail)) {
+            conflicted.add(path);
+            continue;
+          }
           this._restoreUnsynced(deletions, dirty);
           return fail(`sync ${path}: ${saveResult.message}`);
         }
+        this._setVersion(path, saveResult.value.version);
       }
     }
 
@@ -287,29 +425,128 @@ export class HttpTreeAccessors<TCT extends string = string>
         return fail(syncResult.message);
       }
     }
-    return succeed(undefined);
+    return conflicted.size > 0 ? this._conflictFailure([...conflicted]) : succeed(undefined);
+  }
+
+  private _getVersion(path: string): string | undefined {
+    return this._versions.get(this.resolveAbsolutePath(path));
+  }
+
+  private _setVersion(path: string, version: string | undefined): void {
+    const absolutePath = this.resolveAbsolutePath(path);
+    if (version === undefined) {
+      this._versions.delete(absolutePath);
+    } else {
+      this._versions.set(absolutePath, version);
+    }
+  }
+
+  /**
+   * Tests whether a changed file is already in conflict, and if so reports it again.
+   */
+  private _reportIfInConflict(path: string): boolean {
+    const conflict = this._conflicts.get(this.resolveAbsolutePath(path));
+    if (conflict) {
+      this._reportConflict(conflict);
+    }
+    return conflict !== undefined;
+  }
+
+  /**
+   * Records a conflict if that is why a request failed.
+   * @returns `true` if the failure was a conflict.
+   */
+  private _recordConflict(path: string, failure: IRequestFailure | undefined): boolean {
+    const { status, body } = { ...failure };
+    if (status !== 409) {
+      return false;
+    }
+    return conflictResponse
+      .convert(body)
+      .onSuccess(({ currentVersion }) => {
+        const conflict = { path: this.resolveAbsolutePath(path), currentVersion };
+        this._conflicts.set(conflict.path, conflict);
+        this._reportConflict(conflict);
+        return succeed(true);
+      })
+      .orDefault(false);
+  }
+
+  private _reportConflict(conflict: IHttpTreeConflict): void {
+    this._unreportedConflicts.add(conflict.path);
+    captureResult(() => this._onConflict?.(conflict)).onFailure((message) => {
+      this._logger.error(`onConflict threw for ${conflict.path}: ${message}`);
+      return fail(message);
+    });
+  }
+
+  private _conflictFailure(paths: ReadonlyArray<string>): Result<void> {
+    return fail(`not saved because the file changed on the server: ${paths.join(', ')}`);
+  }
+
+  /**
+   * Gets the files that could not be synchronized because they changed on the server.
+   * @returns The unresolved conflicts.
+   */
+  public getConflicts(): ReadonlyArray<IHttpTreeConflict> {
+    return [...this._conflicts.values()];
+  }
+
+  /**
+   * Resolves a conflict by replacing the server's copy with this tree's: saves the
+   * local contents, or deletes the file if it was deleted locally.
+   *
+   * @remarks
+   * This replaces only the server version reported in the conflict. If the file has
+   * changed again, the result is a new conflict.
+   * @param path - Path of the file in conflict.
+   * @returns `Success` with the file's absolute path once it is synchronized, or
+   * `Failure` with an error message.
+   */
+  public async overwriteConflict(path: string): Promise<Result<string>> {
+    const absolutePath = this.resolveAbsolutePath(path);
+    const conflict = this._conflicts.get(absolutePath);
+    if (!conflict) {
+      return fail(`${absolutePath}: not in conflict`);
+    }
+    this._conflicts.delete(absolutePath);
+    this._unreportedConflicts.delete(absolutePath);
+    this._setVersion(absolutePath, conflict.currentVersion ?? undefined);
+    if (this.getItem(absolutePath).isSuccess()) {
+      this._dirtyFiles.add(absolutePath);
+    } else {
+      this._pendingDeletions.add(absolutePath);
+    }
+    return (await this.syncToDisk()).onSuccess(() => succeed(absolutePath));
   }
 
   /**
    * Restores snapshotted items back into the live dirty sets so they
    * are retried on the next sync attempt. Items that were added to
-   * the live sets while the sync was in flight are preserved.
+   * the live sets while the sync was in flight are preserved. Files in
+   * conflict are tracked separately, so they are not restored.
    */
   private _restoreUnsynced(deletions: Set<string>, dirty: Set<string>): void {
+    const isUnresolved = (path: string): boolean => this._conflicts.has(this.resolveAbsolutePath(path));
     for (const path of deletions) {
-      this._pendingDeletions.add(path);
+      if (!isUnresolved(path)) {
+        this._pendingDeletions.add(path);
+      }
     }
     for (const path of dirty) {
-      this._dirtyFiles.add(path);
+      if (!isUnresolved(path)) {
+        this._dirtyFiles.add(path);
+      }
     }
   }
 
   /**
-   * Checks if there are any dirty files that need synchronization.
+   * Checks if there are any changes that the server has not confirmed. That includes
+   * files a running sync is still sending and files in conflict.
    * @returns True if there are dirty files, false otherwise.
    */
   public isDirty(): boolean {
-    return this._dirtyFiles.size > 0 || this._pendingDeletions.size > 0;
+    return this.getDirtyPaths().length > 0;
   }
 
   /**
@@ -317,7 +554,14 @@ export class HttpTreeAccessors<TCT extends string = string>
    * @returns An array of file paths that have been modified but not yet synchronized.
    */
   public getDirtyPaths(): string[] {
-    return [...Array.from(this._dirtyFiles), ...Array.from(this._pendingDeletions)];
+    return [
+      ...new Set([
+        ...this._dirtyFiles,
+        ...this._pendingDeletions,
+        ...this._inFlight,
+        ...this._conflicts.keys()
+      ])
+    ];
   }
 
   public deleteFile(path: string): Result<boolean> {
@@ -378,7 +622,10 @@ export class HttpTreeAccessors<TCT extends string = string>
    * @param init - Optional request initialization options.
    * @returns A promise that resolves to a result containing the response data or an error message.
    */
-  private async _request<T>(resourcePath: string, init?: RequestInit): Promise<Result<T>> {
+  private async _request<T>(
+    resourcePath: string,
+    init?: RequestInit
+  ): Promise<DetailedResult<T, IRequestFailure>> {
     const response = await this._fetchImpl(`${this._baseUrl}${resourcePath}`, {
       headers: {
         'Content-Type': 'application/json',
@@ -391,7 +638,7 @@ export class HttpTreeAccessors<TCT extends string = string>
 
     if ('err' in response) {
       const message = response.err instanceof Error ? response.err.message : String(response.err);
-      return fail(message);
+      return failWithDetail(message, {});
     }
 
     if (!response.ok) {
@@ -399,21 +646,24 @@ export class HttpTreeAccessors<TCT extends string = string>
       const message = body
         ? `HTTP ${response.status}: ${body}`
         : `HTTP ${response.status} ${response.statusText}`;
-      return fail(message);
+      return failWithDetail(message, { status: response.status, body });
     }
 
     const json = await response.json().catch(() => undefined);
     if (json === undefined) {
-      return fail('invalid JSON response');
+      return failWithDetail('invalid JSON response', { status: response.status });
     }
-    return succeed(json as T);
+    return succeedWithDetail(json as T);
   }
 
   /**
    * Wraps `_request` with retry logic for transient failures
    * (network errors, 503 service unavailable, etc.).
    */
-  private async _requestWithRetry<T>(resourcePath: string, init?: RequestInit): Promise<Result<T>> {
+  private async _requestWithRetry<T>(
+    resourcePath: string,
+    init?: RequestInit
+  ): Promise<DetailedResult<T, IRequestFailure>> {
     const maxAttempts = 3;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       const result = await this._request<T>(resourcePath, init);
@@ -421,17 +671,8 @@ export class HttpTreeAccessors<TCT extends string = string>
         return result;
       }
       // Retry on transient-looking errors
-      const msg = result.message;
-      const lowerMsg = msg.toLowerCase();
-      const isTransient =
-        msg.includes('503') ||
-        msg.includes('502') ||
-        msg.includes('429') ||
-        lowerMsg.includes('disconnect') ||
-        lowerMsg.includes('econnreset') ||
-        lowerMsg.includes('failed to fetch') ||
-        lowerMsg.includes('network');
-      if (!isTransient) {
+      const { status } = { ...result.detail };
+      if (!HttpTreeAccessors._isTransient(result.message, status)) {
         return result;
       }
       // Exponential backoff: 500ms, 1000ms
@@ -444,7 +685,28 @@ export class HttpTreeAccessors<TCT extends string = string>
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
     /* c8 ignore next 1 - defensive coding: loop always returns */
-    return fail('retry loop exited unexpectedly');
+    return failWithDetail('retry loop exited unexpectedly');
+  }
+
+  /**
+   * Decides whether a failed request is worth retrying.
+   *
+   * @remarks
+   * A status that is an answer in its own right decides the matter. For anything else
+   * the text is searched too, because a server can report a lost database connection
+   * under a general status such as 400 or 500.
+   */
+  private static _isTransient(message: string, status: number | undefined): boolean {
+    if (status === 409 || status === 428) {
+      return false;
+    }
+    const lowerMessage = message.toLowerCase();
+    return (
+      status === 502 ||
+      status === 503 ||
+      status === 429 ||
+      ['disconnect', 'econnreset', 'failed to fetch', 'network'].some((s) => lowerMessage.includes(s))
+    );
   }
 
   /**
@@ -482,7 +744,7 @@ export class HttpTreeAccessors<TCT extends string = string>
   private static async _loadFiles<TCT extends string = string>(
     params: IHttpTreeParams<TCT>,
     directoryPath: string
-  ): Promise<Result<FileTree.IInMemoryFile<TCT>[]>> {
+  ): Promise<Result<ILoadedFiles<TCT>>> {
     const childrenResult = await this._requestWithParams<IHttpStorageTreeChildrenResponse>(
       params,
       '/tree/children',
@@ -496,14 +758,16 @@ export class HttpTreeAccessors<TCT extends string = string>
     }
 
     const allFiles: FileTree.IInMemoryFile<TCT>[] = [];
+    const versions: Map<string, string> = new Map();
 
     for (const item of childrenResult.value.children) {
       if (item.type === 'directory') {
-        const nestedResult = await this._loadFiles(params, item.path);
+        const nestedResult = await this._loadFiles<TCT>(params, item.path);
         if (nestedResult.isFailure()) {
           return fail(nestedResult.message);
         }
-        allFiles.push(...nestedResult.value);
+        allFiles.push(...nestedResult.value.files);
+        nestedResult.value.versions.forEach((version, path) => versions.set(path, version));
       } else {
         const fileResult = await this._requestWithParams<IHttpStorageFileResponse>(params, '/file', {
           path: item.path,
@@ -519,6 +783,9 @@ export class HttpTreeAccessors<TCT extends string = string>
         if (decoded.isFailure()) {
           return fail(decoded.message);
         }
+        if (fileResult.value.version !== undefined) {
+          versions.set(item.path, fileResult.value.version);
+        }
         allFiles.push({
           path: item.path,
           contents: decoded.value,
@@ -527,7 +794,7 @@ export class HttpTreeAccessors<TCT extends string = string>
       }
     }
 
-    return succeed(allFiles);
+    return succeed({ files: allFiles, versions, versioned: childrenResult.value.versioned === true });
   }
 
   /**

@@ -25,6 +25,7 @@ import { Hono } from 'hono';
 import type { Logging } from '@fgv/ts-utils';
 
 import {
+  storageDeleteFileRequest,
   storagePathRequest,
   storageReadFileRequest,
   storageSyncRequest,
@@ -34,7 +35,12 @@ import {
   storageFileResponse
 } from './converters';
 import { HttpStorageService } from './service';
-import type { IStoragePathRequest, IStorageSyncRequest } from './model';
+import type {
+  IStoragePathRequest,
+  IStorageSyncRequest,
+  IStorageVersionConflict,
+  IStorageVersionConflictResponse
+} from './model';
 import type { IHttpStorageProviderFactory } from './provider';
 
 /**
@@ -44,6 +50,28 @@ import type { IHttpStorageProviderFactory } from './provider';
 export interface ICreateStorageRoutesOptions {
   readonly providers: IHttpStorageProviderFactory;
   readonly logger?: Logging.ILogger;
+
+  /**
+   * Refuse, with a 428, any save or delete that does not carry `ifVersion`.
+   * Default `false`.
+   *
+   * @remarks
+   * Set this once every client sends versions, so that a client which does not
+   * cannot silently overwrite newer changes. It needs a provider that supports
+   * conditional writes; with any other provider every write is refused.
+   */
+  readonly requireVersion?: boolean;
+}
+
+function toConflictResponse(
+  error: string,
+  conflict: IStorageVersionConflict
+): IStorageVersionConflictResponse {
+  return { error, code: conflict.code, currentVersion: conflict.currentVersion };
+}
+
+function versionRequired(path: string): { readonly error: string; readonly code: 'version-required' } {
+  return { error: `${path}: ifVersion is required`, code: 'version-required' };
 }
 
 function parsePathQuery(path: string | undefined, namespace: string | undefined): IStoragePathRequest {
@@ -145,8 +173,15 @@ export function createStorageRoutes(options: ICreateStorageRoutesOptions): Hono 
       return c.json({ error: `invalid request: ${parsed.message}` }, 400);
     }
 
+    if (options.requireVersion && parsed.value.ifVersion === undefined) {
+      return c.json(versionRequired(parsed.value.path), 428);
+    }
+
     const result = await service.saveFile(parsed.value);
     if (result.isFailure()) {
+      if (result.detail) {
+        return c.json(toConflictResponse(result.message, result.detail), 409);
+      }
       return c.json({ error: result.message }, 400);
     }
 
@@ -160,13 +195,24 @@ export function createStorageRoutes(options: ICreateStorageRoutesOptions): Hono 
   });
 
   routes.delete('/file', async (c) => {
-    const parsed = storagePathRequest.convert(parsePathQuery(c.req.query('path'), c.req.query('namespace')));
+    const ifVersion = c.req.query('ifVersion');
+    const parsed = storageDeleteFileRequest.convert({
+      ...parsePathQuery(c.req.query('path'), c.req.query('namespace')),
+      ...(ifVersion !== undefined ? { ifVersion } : {})
+    });
     if (parsed.isFailure()) {
       return c.json({ error: `invalid request: ${parsed.message}` }, 400);
     }
 
+    if (options.requireVersion && parsed.value.ifVersion === undefined) {
+      return c.json(versionRequired(parsed.value.path), 428);
+    }
+
     const result = await service.deleteFile(parsed.value);
     if (result.isFailure()) {
+      if (result.detail) {
+        return c.json(toConflictResponse(result.message, result.detail), 409);
+      }
       return c.json({ error: result.message }, 404);
     }
 

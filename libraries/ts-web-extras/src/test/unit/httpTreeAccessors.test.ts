@@ -21,7 +21,7 @@
  */
 
 import '@fgv/ts-utils-jest';
-import { fail, Failure, Logging } from '@fgv/ts-utils';
+import { Failure, Logging } from '@fgv/ts-utils';
 import { HttpTreeAccessors } from '../../packlets/file-tree';
 
 // ---- Mock fetch helpers ----
@@ -513,7 +513,8 @@ describe('HttpTreeAccessors', () => {
 
       const { fetchImpl } = makeMockFetch([
         { ok: true, jsonValue: rootWithOneFile('data.json') },
-        { ok: true, jsonValue: fileResponse('/data.json', '{}') }
+        { ok: true, jsonValue: fileResponse('/data.json', '{}') },
+        { ok: false, status: 400, textValue: 'simulated sync failure' }
       ]);
 
       const accessors = (
@@ -525,9 +526,6 @@ describe('HttpTreeAccessors', () => {
           logger
         })
       ).orThrow();
-
-      (accessors as unknown as { syncToDisk: () => Promise<ReturnType<typeof fail<void>>> }).syncToDisk =
-        async () => fail<void>('simulated sync failure');
 
       accessors.saveFileContents('/data.json', '{"auto":true}').orThrow();
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -558,9 +556,9 @@ describe('HttpTreeAccessors', () => {
         })
       ).orThrow();
 
-      (accessors as unknown as { syncToDisk: () => Promise<unknown> }).syncToDisk = async () => {
+      jest.spyOn(accessors, 'getFileContents').mockImplementation(() => {
         throw new Error('simulated throw');
-      };
+      });
 
       accessors.saveFileContents('/data.json', '{"auto":true}').orThrow();
       await new Promise<void>((resolve) => setTimeout(resolve, 0));

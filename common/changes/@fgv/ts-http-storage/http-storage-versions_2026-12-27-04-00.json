@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@fgv/ts-http-storage",
+      "comment": "Add file versions and conditional writes: `ifVersion` on save and delete, a 409 when the file has changed, `IConditionalHttpStorageProvider` (implemented by `FsStorageProvider`), and a `requireVersion` route option.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@fgv/ts-http-storage"
+}

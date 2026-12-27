@@ -23,6 +23,7 @@
 import { type Converter, Converters } from '@fgv/ts-utils';
 
 import type {
+  IStorageDeleteFileRequest,
   IStorageFileResponse,
   IStoragePathRequest,
   IStorageReadFileRequest,
@@ -86,7 +87,19 @@ export const storageWriteFileRequest: Converter<IStorageWriteFileRequest> =
     path: Converters.string,
     contents: Converters.string,
     contentType: Converters.string.optional(),
-    namespace: Converters.string.optional()
+    namespace: Converters.string.optional(),
+    ifVersion: Converters.oneOf<string | null>([Converters.string, Converters.literal(null)]).optional()
+  });
+
+/**
+ * Converter for delete-file requests.
+ * @public
+ */
+export const storageDeleteFileRequest: Converter<IStorageDeleteFileRequest> =
+  Converters.strictObject<IStorageDeleteFileRequest>({
+    path: Converters.string,
+    namespace: Converters.string.optional(),
+    ifVersion: Converters.string.optional()
   });
 
 /**
@@ -107,7 +120,8 @@ export const storageFileResponse: Converter<IStorageFileResponse> =
     path: Converters.string,
     contents: Converters.string,
     contentType: Converters.string.optional(),
-    encoding: storageContentEncoding.optional()
+    encoding: storageContentEncoding.optional(),
+    version: Converters.string.optional()
   });
 
 /**
@@ -117,5 +131,6 @@ export const storageFileResponse: Converter<IStorageFileResponse> =
 export const storageTreeChildrenResponse: Converter<IStorageTreeChildrenResponse> =
   Converters.strictObject<IStorageTreeChildrenResponse>({
     path: Converters.string,
-    children: Converters.arrayOf(storageTreeItem)
+    children: Converters.arrayOf(storageTreeItem),
+    versioned: Converters.boolean.optional()
   });

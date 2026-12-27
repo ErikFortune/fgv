@@ -290,8 +290,10 @@ export class HttpTreeAccessors<TCT extends string = string> extends FileTree.InM
     deleteFile(path: string): Result<boolean>;
     fileIsMutable(path: string): DetailedResult<boolean, FileTree.SaveDetail>;
     static fromHttp<TCT extends string = string>(params: IHttpTreeParams<TCT>): Promise<Result<HttpTreeAccessors<TCT>>>;
+    getConflicts(): ReadonlyArray<IHttpTreeConflict>;
     getDirtyPaths(): string[];
     isDirty(): boolean;
+    overwriteConflict(path: string): Promise<Result<string>>;
     saveFileContents(path: string, contents: string): Result<string>;
     syncToDisk(): Promise<Result<void>>;
 }
@@ -378,6 +380,12 @@ export interface IFsAccessApis {
 type IHpkeSealResult = CryptoUtils_2.IHpkeSealResult;
 
 // @public
+export interface IHttpTreeConflict {
+    readonly currentVersion: string | null;
+    readonly path: string;
+}
+
+// @public
 export interface IHttpTreeParams<TCT extends string = string> extends FileTree.IFileTreeInitParams<TCT> {
     // (undocumented)
     readonly autoSync?: boolean;
@@ -390,6 +398,7 @@ export interface IHttpTreeParams<TCT extends string = string> extends FileTree.I
     readonly logger?: Logging.LogReporter<unknown>;
     // (undocumented)
     readonly namespace?: string;
+    readonly onConflict?: (conflict: IHttpTreeConflict) => void;
     // (undocumented)
     readonly userId?: string;
 }

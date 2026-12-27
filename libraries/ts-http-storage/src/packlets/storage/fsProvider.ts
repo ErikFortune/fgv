@@ -20,18 +20,33 @@
  * SOFTWARE.
  */
 
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 
-import { captureResult, fail, type Result, succeed } from '@fgv/ts-utils';
+import {
+  captureAsyncResult,
+  captureResult,
+  type DetailedResult,
+  fail,
+  failWithDetail,
+  type Result,
+  succeed,
+  succeedWithDetail
+} from '@fgv/ts-utils';
+
+import { KeyedLock } from './keyedLock';
 
 import type {
+  IConditionalHttpStorageProvider,
   IHttpStorageProvider,
   IStorageFileResponse,
   IStorageSyncResponse,
   IStorageTreeItem,
+  IStorageVersionConflict,
   StorageContentEncoding,
+  StorageFileVersion,
   StorageItemType
 } from './model';
 import type { IHttpStorageProviderFactory } from './provider';
@@ -49,10 +64,25 @@ function toItemType(stats: fs.Stats): StorageItemType {
 }
 
 /**
- * Filesystem-backed implementation of {@link IHttpStorageProvider}.
+ * Serializes access to each file, keyed by absolute path. Shared by every provider
+ * in the process because {@link FsStorageProviderFactory} creates one per request.
+ */
+const fileLock: KeyedLock = new KeyedLock();
+
+function toVersion(contents: string | Buffer): StorageFileVersion {
+  return createHash('sha256').update(contents).digest('hex');
+}
+
+/**
+ * Filesystem-backed implementation of {@link IConditionalHttpStorageProvider}.
+ *
+ * @remarks
+ * A file's version is a hash of its contents. The check and the write are one step
+ * with respect to every `FsStorageProvider` in this process. Another process that
+ * writes to the same directory can still get between them.
  * @public
  */
-export class FsStorageProvider implements IHttpStorageProvider {
+export class FsStorageProvider implements IConditionalHttpStorageProvider {
   private readonly _rootPath: string;
 
   public constructor(rootPath: string) {
@@ -93,35 +123,37 @@ export class FsStorageProvider implements IHttpStorageProvider {
     if (resolved.isFailure()) {
       return fail(resolved.message);
     }
-    try {
-      const stats = await fsp.stat(resolved.value);
-      if (!stats.isFile()) {
-        return fail(`${itemPath}: not a file`);
-      }
-      // Byte-faithful only when asked. On the base64 branch `readFile` is called
-      // with no encoding argument, so it yields the raw bytes and base64 carries
-      // them intact. The default branch below still decodes as UTF-8 — lossy, but
-      // it is what every existing caller already receives.
-      if (encoding === 'base64') {
+    return fileLock.run(resolved.value, async () => {
+      try {
+        const stats = await fsp.stat(resolved.value);
+        if (!stats.isFile()) {
+          return fail(`${itemPath}: not a file`);
+        }
         const bytes = await fsp.readFile(resolved.value);
+        const version = toVersion(bytes);
+        // Byte-faithful only when asked: base64 carries the raw bytes intact. The
+        // default branch below decodes as UTF-8 — lossy, but it is what every
+        // existing caller already receives.
+        if (encoding === 'base64') {
+          return succeed({
+            path: normalizeRequestPath(itemPath),
+            contents: bytes.toString('base64'),
+            encoding: 'base64' as const,
+            version
+          });
+        }
+        // Deliberately no `encoding` field on the default path: absent means `'utf8'`.
+        // It also leaves a usable signal — a client that asked for base64 and got no
+        // field back knows the request was not honoured, rather than having to guess.
         return succeed({
           path: normalizeRequestPath(itemPath),
-          contents: bytes.toString('base64'),
-          encoding: 'base64'
+          contents: bytes.toString('utf8'),
+          version
         });
+      } catch (err: unknown) {
+        return fail(`${itemPath}: ${_toMessage(err)}`);
       }
-      // Deliberately no `encoding` field on the default path: absent means `'utf8'`,
-      // so an existing deployment's responses stay byte-identical. It also leaves a
-      // usable signal — a client that asked for base64 and got no field back knows
-      // the request was not honoured, rather than having to guess.
-      const contents = await fsp.readFile(resolved.value, 'utf8');
-      return succeed({
-        path: normalizeRequestPath(itemPath),
-        contents
-      });
-    } catch (err: unknown) {
-      return fail(`${itemPath}: ${_toMessage(err)}`);
-    }
+    });
   }
 
   public async saveFile(
@@ -133,18 +165,35 @@ export class FsStorageProvider implements IHttpStorageProvider {
     if (resolved.isFailure()) {
       return fail(resolved.message);
     }
-    try {
-      const parentDir = path.dirname(resolved.value);
-      await fsp.mkdir(parentDir, { recursive: true });
-      await fsp.writeFile(resolved.value, contents, 'utf8');
-      return succeed({
-        path: normalizeRequestPath(itemPath),
-        contents,
-        contentType
-      });
-    } catch (err: unknown) {
-      return fail(`${itemPath}: ${_toMessage(err)}`);
+    return fileLock.run(resolved.value, () =>
+      this._writeFile(itemPath, resolved.value, contents, contentType)
+    );
+  }
+
+  public async saveFileIfVersion(
+    itemPath: string,
+    contents: string,
+    // eslint-disable-next-line @rushstack/no-new-null -- JSON null on the wire means the file does not exist
+    ifVersion: StorageFileVersion | null,
+    contentType?: string
+  ): Promise<DetailedResult<IStorageFileResponse, IStorageVersionConflict>> {
+    const resolved = this._resolveAbsolutePath(itemPath);
+    if (resolved.isFailure()) {
+      return failWithDetail(resolved.message);
     }
+    return fileLock.run(resolved.value, async () => {
+      const current = await this._readVersion(itemPath, resolved.value);
+      if (current.isFailure()) {
+        return failWithDetail(current.message);
+      }
+      // Contents that are already stored are not a conflict: this is what a client
+      // sends when it retries a save whose response it never received.
+      if (current.value !== ifVersion && current.value !== toVersion(contents)) {
+        return _conflict(itemPath, current.value);
+      }
+      const written = await this._writeFile(itemPath, resolved.value, contents, contentType);
+      return written.isSuccess() ? succeedWithDetail(written.value) : failWithDetail(written.message);
+    });
   }
 
   public async deleteFile(itemPath: string): Promise<Result<boolean>> {
@@ -152,16 +201,44 @@ export class FsStorageProvider implements IHttpStorageProvider {
     if (resolved.isFailure()) {
       return fail(resolved.message);
     }
-    try {
-      const stats = await fsp.stat(resolved.value);
-      if (!stats.isFile()) {
-        return fail(`${itemPath}: not a file`);
+    return fileLock.run(resolved.value, async () => {
+      try {
+        const stats = await fsp.stat(resolved.value);
+        if (!stats.isFile()) {
+          return fail(`${itemPath}: not a file`);
+        }
+        await fsp.unlink(resolved.value);
+        return succeed(true);
+      } catch (err: unknown) {
+        return fail(`${itemPath}: ${_toMessage(err)}`);
       }
-      await fsp.unlink(resolved.value);
-      return succeed(true);
-    } catch (err: unknown) {
-      return fail(`${itemPath}: ${_toMessage(err)}`);
+    });
+  }
+
+  public async deleteFileIfVersion(
+    itemPath: string,
+    ifVersion: StorageFileVersion
+  ): Promise<DetailedResult<boolean, IStorageVersionConflict>> {
+    const resolved = this._resolveAbsolutePath(itemPath);
+    if (resolved.isFailure()) {
+      return failWithDetail(resolved.message);
     }
+    return fileLock.run(resolved.value, async () => {
+      const current = await this._readVersion(itemPath, resolved.value);
+      if (current.isFailure()) {
+        return failWithDetail(current.message);
+      }
+      if (current.value === null) {
+        return succeedWithDetail(false);
+      }
+      if (current.value !== ifVersion) {
+        return _conflict(itemPath, current.value);
+      }
+      const deleted = await captureAsyncResult(() => fsp.unlink(resolved.value));
+      return deleted.isSuccess()
+        ? succeedWithDetail(true)
+        : failWithDetail(`${itemPath}: ${deleted.message}`);
+    });
   }
 
   public async createDirectory(itemPath: string): Promise<Result<IStorageTreeItem>> {
@@ -179,6 +256,44 @@ export class FsStorageProvider implements IHttpStorageProvider {
 
   public async sync(): Promise<Result<IStorageSyncResponse>> {
     return succeed({ synced: 0 });
+  }
+
+  /**
+   * Reads a file's current version, or `null` if there is no such file. The caller
+   * must hold the file's lock.
+   */
+  private async _readVersion(
+    itemPath: string,
+    absolutePath: string
+  ): Promise<Result<StorageFileVersion | null>> {
+    try {
+      return succeed(toVersion(await fsp.readFile(absolutePath)));
+    } catch (err: unknown) {
+      return _isNotFound(err) ? succeed(null) : fail(`${itemPath}: ${_toMessage(err)}`);
+    }
+  }
+
+  /**
+   * Writes a file unconditionally. The caller must hold the file's lock.
+   */
+  private async _writeFile(
+    itemPath: string,
+    absolutePath: string,
+    contents: string,
+    contentType?: string
+  ): Promise<Result<IStorageFileResponse>> {
+    try {
+      await fsp.mkdir(path.dirname(absolutePath), { recursive: true });
+      await fsp.writeFile(absolutePath, contents, 'utf8');
+      return succeed({
+        path: normalizeRequestPath(itemPath),
+        contents,
+        contentType,
+        version: toVersion(contents)
+      });
+    } catch (err: unknown) {
+      return fail(`${itemPath}: ${_toMessage(err)}`);
+    }
   }
 
   private _resolveAbsolutePath(requestPath: string): Result<string> {
@@ -217,6 +332,21 @@ function _mapEntries(
     };
   });
   return succeed(items);
+}
+
+function _conflict<T>(
+  itemPath: string,
+  // eslint-disable-next-line @rushstack/no-new-null -- JSON null on the wire means the file does not exist
+  currentVersion: StorageFileVersion | null
+): DetailedResult<T, IStorageVersionConflict> {
+  return failWithDetail(
+    `${itemPath}: ${currentVersion === null ? 'file was deleted' : 'file has changed'} since it was read`,
+    { code: 'version-conflict', currentVersion }
+  );
+}
+
+function _isNotFound(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && 'code' in err && err.code === 'ENOENT';
 }
 
 function _toMessage(err: unknown): string {

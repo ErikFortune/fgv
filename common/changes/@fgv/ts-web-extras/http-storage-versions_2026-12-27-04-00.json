@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@fgv/ts-web-extras",
+      "comment": "`HttpTreeAccessors` no longer overwrites newer server changes when the server supports versions: a changed file becomes a conflict (`onConflict`, `getConflicts`, `overwriteConflict`) and other files keep syncing. `isDirty()` now stays true while a sync is in flight, and retries depend on the HTTP status rather than on digits in the error text.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@fgv/ts-web-extras"
+}

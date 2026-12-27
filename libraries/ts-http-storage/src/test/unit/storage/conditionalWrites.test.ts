@@ -1,0 +1,263 @@
+/*
+ * Copyright (c) 2026 Erik Fortune
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+import '@fgv/ts-utils-jest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+import { fail, type Result, succeed } from '@fgv/ts-utils';
+import type { Hono } from 'hono';
+
+import {
+  createStorageRoutes,
+  FsStorageProvider,
+  FsStorageProviderFactory,
+  type IHttpStorageProvider,
+  isConditionalStorageProvider
+} from '../../../packlets/storage';
+
+const conflict: unknown = expect.objectContaining({ code: 'version-conflict' });
+
+describe('conditional writes', () => {
+  let rootPath: string;
+  let provider: FsStorageProvider;
+
+  beforeEach(() => {
+    rootPath = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-http-storage-conditional-'));
+    provider = new FsStorageProvider(rootPath);
+  });
+
+  afterEach(() => {
+    fs.rmSync(rootPath, { recursive: true, force: true });
+  });
+
+  async function save(itemPath: string, contents: string): Promise<string> {
+    return (await provider.saveFile(itemPath, contents)).orThrow().version!;
+  }
+
+  describe('FsStorageProvider', () => {
+    test('reports one version for the same contents, however they are read', async () => {
+      const version = await save('/a.txt', 'one');
+      expect(await provider.getFile('/a.txt')).toSucceedAndSatisfy((file) => {
+        expect(file.version).toBe(version);
+      });
+      expect(await provider.getFile('/a.txt', 'base64')).toSucceedAndSatisfy((file) => {
+        expect(file.version).toBe(version);
+      });
+      expect(await save('/a.txt', 'two')).not.toBe(version);
+    });
+
+    test('saves over the expected version and returns the new one', async () => {
+      const version = await save('/a.txt', 'one');
+      expect(await provider.saveFileIfVersion('/a.txt', 'two', version, 'text/plain')).toSucceedAndSatisfy(
+        (saved) => {
+          expect(saved).toMatchObject({ path: '/a.txt', contents: 'two', contentType: 'text/plain' });
+          expect(saved.version).not.toBe(version);
+        }
+      );
+      expect(fs.readFileSync(path.join(rootPath, 'a.txt'), 'utf8')).toBe('two');
+    });
+
+    test('refuses to save over a newer version', async () => {
+      const stale = await save('/a.txt', 'one');
+      const currentVersion = await save('/a.txt', 'two');
+      expect(await provider.saveFileIfVersion('/a.txt', 'three', stale)).toFailWithDetail(
+        /a\.txt: file has changed/,
+        { code: 'version-conflict', currentVersion }
+      );
+      expect(fs.readFileSync(path.join(rootPath, 'a.txt'), 'utf8')).toBe('two');
+    });
+
+    test('refuses to recreate a file that was deleted', async () => {
+      const version = await save('/a.txt', 'one');
+      (await provider.deleteFile('/a.txt')).orThrow();
+      expect(await provider.saveFileIfVersion('/a.txt', 'two', version)).toFailWithDetail(
+        /a\.txt: file was deleted/,
+        { code: 'version-conflict', currentVersion: null }
+      );
+      expect(fs.existsSync(path.join(rootPath, 'a.txt'))).toBe(false);
+    });
+
+    test('creates a file, with its directory, only if it does not exist', async () => {
+      expect(await provider.saveFileIfVersion('/new/a.txt', 'one', null)).toSucceed();
+      expect(await provider.saveFileIfVersion('/new/a.txt', 'two', null)).toFailWithDetail(
+        /file has changed/,
+        conflict
+      );
+    });
+
+    test('accepts a repeat of a save that already succeeded', async () => {
+      const version = await save('/a.txt', 'one');
+      const first = (await provider.saveFileIfVersion('/a.txt', 'two', version)).orThrow();
+      expect(await provider.saveFileIfVersion('/a.txt', 'two', version)).toSucceedAndSatisfy((repeat) => {
+        expect(repeat.version).toBe(first.version);
+      });
+    });
+
+    test('lets exactly one of several simultaneous saves win, across provider instances', async () => {
+      const version = await save('/a.txt', 'start');
+      const results = await Promise.all(
+        ['one', 'two', 'three', 'four'].map((contents) =>
+          new FsStorageProvider(rootPath).saveFileIfVersion('/a.txt', contents, version)
+        )
+      );
+      const winners = results.filter((r) => r.isSuccess());
+      expect(winners).toHaveLength(1);
+      expect(fs.readFileSync(path.join(rootPath, 'a.txt'), 'utf8')).toBe(winners[0].orThrow().contents);
+    });
+
+    test('deletes only the expected version', async () => {
+      const stale = await save('/a.txt', 'one');
+      const currentVersion = await save('/a.txt', 'two');
+      expect(await provider.deleteFileIfVersion('/a.txt', stale)).toFailWithDetail(/file has changed/, {
+        code: 'version-conflict',
+        currentVersion
+      });
+      expect(await provider.deleteFileIfVersion('/a.txt', currentVersion)).toSucceedWith(true);
+      expect(await provider.deleteFileIfVersion('/a.txt', currentVersion)).toSucceedWith(false);
+    });
+
+    test('reports other failures without a conflict', async () => {
+      (await provider.createDirectory('/dir')).orThrow();
+      expect(await provider.saveFileIfVersion('/dir', 'x', null)).toFailWithDetail(/EISDIR/, undefined);
+      expect(await provider.deleteFileIfVersion('/dir', 'x')).toFailWithDetail(/EISDIR/, undefined);
+      expect(await provider.saveFile('/dir', 'x')).toFailWith(/EISDIR/);
+      expect(await provider.getFile('/dir')).toFailWith(/not a file/);
+      expect(await provider.deleteFile('/dir')).toFailWith(/not a file/);
+    });
+  });
+
+  describe('createStorageRoutes', () => {
+    let app: Hono;
+
+    beforeEach(() => {
+      app = createStorageRoutes({ providers: new FsStorageProviderFactory({ rootPath }) });
+    });
+
+    async function put(body: Record<string, unknown>, on: Hono = app): Promise<Response> {
+      return on.request('/file', { method: 'PUT', body: JSON.stringify({ path: '/a.txt', ...body }) });
+    }
+
+    async function versionOf(response: Response): Promise<string> {
+      return ((await response.json()) as { version: string }).version;
+    }
+
+    test('says that the provider supports versions', async () => {
+      const response = await app.request('/tree/children?path=/');
+      await expect(response.json()).resolves.toEqual({ path: '/', children: [], versioned: true });
+    });
+
+    test('answers a stale save with 409 and the current version', async () => {
+      const stale = await versionOf(await put({ contents: 'one', ifVersion: null }));
+      const currentVersion = await versionOf(await put({ contents: 'two', ifVersion: stale }));
+
+      const response = await put({ contents: 'three', ifVersion: stale });
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toEqual({
+        error: expect.stringMatching(/file has changed/),
+        code: 'version-conflict',
+        currentVersion
+      });
+      const read = await app.request('/file?path=/a.txt');
+      await expect(read.json()).resolves.toMatchObject({ contents: 'two', version: currentVersion });
+    });
+
+    test('answers a stale delete with 409, and a current one with 200', async () => {
+      const stale = await versionOf(await put({ contents: 'one' }));
+      const current = await versionOf(await put({ contents: 'two' }));
+      const remove = async (version: string): Promise<Response> =>
+        app.request(`/file?path=/a.txt&ifVersion=${version}`, { method: 'DELETE' });
+
+      const refused = await remove(stale);
+      expect(refused.status).toBe(409);
+      await expect(refused.json()).resolves.toMatchObject({
+        code: 'version-conflict',
+        currentVersion: current
+      });
+      await expect((await remove(current)).json()).resolves.toEqual({ deleted: true });
+      await expect((await remove(current)).json()).resolves.toEqual({ deleted: false });
+    });
+
+    test('rejects an ifVersion of the wrong type', async () => {
+      expect((await put({ contents: 'one', ifVersion: 7 })).status).toBe(400);
+    });
+
+    test('requires a version only when told to', async () => {
+      const strict = createStorageRoutes({
+        providers: new FsStorageProviderFactory({ rootPath }),
+        requireVersion: true
+      });
+      const refused = await put({ contents: 'one' }, strict);
+      expect(refused.status).toBe(428);
+      await expect(refused.json()).resolves.toMatchObject({ code: 'version-required' });
+
+      const created = await put({ contents: 'one', ifVersion: null }, strict);
+      expect(created.status).toBe(200);
+      const version = await versionOf(created);
+      expect((await strict.request('/file?path=/a.txt', { method: 'DELETE' })).status).toBe(428);
+      expect(
+        (await strict.request(`/file?path=/a.txt&ifVersion=${version}`, { method: 'DELETE' })).status
+      ).toBe(200);
+    });
+  });
+
+  describe('with a provider that does not support them', () => {
+    let app: Hono;
+
+    beforeEach(() => {
+      const unsupported = async (): Promise<Result<never>> => fail('not used');
+      const basic: IHttpStorageProvider = {
+        getItem: unsupported,
+        getChildren: async () => succeed([]),
+        getFile: unsupported,
+        saveFile: async (itemPath, contents) => succeed({ path: itemPath, contents }),
+        deleteFile: async () => succeed(true),
+        createDirectory: unsupported,
+        sync: unsupported
+      };
+      expect(isConditionalStorageProvider(basic)).toBe(false);
+      app = createStorageRoutes({ providers: { forNamespace: () => succeed(basic) } });
+    });
+
+    test('does not claim support', async () => {
+      const response = await app.request('/tree/children?path=/');
+      await expect(response.json()).resolves.toEqual({ path: '/', children: [] });
+    });
+
+    test('refuses a conditional write instead of ignoring the condition', async () => {
+      const save = await app.request('/file', {
+        method: 'PUT',
+        body: JSON.stringify({ path: '/a.txt', contents: 'x', ifVersion: 'v1' })
+      });
+      expect(save.status).toBe(400);
+      await expect(save.json()).resolves.toEqual({
+        error: expect.stringMatching(/does not support conditional writes/)
+      });
+      const remove = await app.request('/file?path=/a.txt&ifVersion=v1', { method: 'DELETE' });
+      expect(remove.status).toBe(404);
+      await expect(remove.json()).resolves.toEqual({
+        error: expect.stringMatching(/does not support conditional writes/)
+      });
+    });
+  });
+});
