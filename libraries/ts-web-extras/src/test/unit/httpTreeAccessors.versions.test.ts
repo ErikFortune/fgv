@@ -451,6 +451,88 @@ describe('HttpTreeAccessors with a versioned server', () => {
     });
   });
 
+  describe('a file that cannot be synchronized', () => {
+    function count(request: string): number {
+      return server.requests.filter((r) => r === request).length;
+    }
+
+    async function expectOthersSynced(tree: HttpTreeAccessors, failure: RegExp, held: string): Promise<void> {
+      expect(await tree.syncToDisk()).toFailWith(failure);
+      expect(server.contentsOf('/c.json')).toBe('c');
+      expect(count('POST /sync')).toBe(1);
+      expect(tree.getDirtyPaths()).toEqual([held]);
+
+      server.stopIntercepting();
+      server.requests.splice(0);
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(tree.isDirty()).toBe(false);
+    }
+
+    test('is held for the next sync while the others are saved, when the server refuses it', async () => {
+      const tree = await server.open();
+      tree.saveFileContents('/a.json', 'a1').orThrow();
+      tree.saveFileContents('/c.json', 'c').orThrow();
+      server.intercept = (method, path) =>
+        method === 'PUT' && path === '/a.json'
+          ? jsonResponse({ error: 'too large' }, { status: 422 })
+          : undefined;
+      await expectOthersSynced(tree, /sync \/a\.json: HTTP 422/, '/a.json');
+      expect(count('PUT /a.json')).toBe(1);
+      expect(server.contentsOf('/a.json')).toBe('a1');
+    });
+
+    test('is held for the next sync while the others are saved, when an earlier save cannot be checked', async () => {
+      const tree = await server.open();
+      tree.saveFileContents('/a.json', 'a1').orThrow();
+      server.intercept = (method) =>
+        method === 'PUT' ? textResponse('expired', { status: 401 }) : undefined;
+      expect(await tree.syncToDisk()).toFail();
+
+      tree.saveFileContents('/c.json', 'c').orThrow();
+      server.requests.splice(0);
+      server.intercept = (method, path) =>
+        method === 'GET' && path === '/a.json' ? textResponse('expired', { status: 401 }) : undefined;
+      await expectOthersSynced(tree, /sync \/a\.json: could not check an earlier save: HTTP 401/, '/a.json');
+      expect(server.requests).toEqual(['GET /a.json', 'PUT /a.json', 'POST /sync']);
+      expect(server.contentsOf('/a.json')).toBe('a1');
+    });
+
+    test('is held for the next sync while the others are saved, when its deletion fails', async () => {
+      const tree = await server.open();
+      tree.deleteFile('/a.json').orThrow();
+      tree.saveFileContents('/c.json', 'c').orThrow();
+      server.intercept = (method, path) =>
+        method === 'DELETE' && path === '/a.json' ? textResponse('expired', { status: 401 }) : undefined;
+      await expectOthersSynced(tree, /delete \/a\.json: HTTP 401/, '/a.json');
+      expect(count('DELETE /a.json')).toBe(1);
+      expect(server.files.has('/a.json')).toBe(false);
+    });
+
+    test('reports every file that failed, and a failed end of sync', async () => {
+      const tree = await server.open();
+      tree.saveFileContents('/a.json', 'a1').orThrow();
+      tree.saveFileContents('/b.json', 'b1').orThrow();
+      tree.saveFileContents('/c.json', 'c1').orThrow();
+      server.intercept = (method, path) =>
+        (method === 'PUT' && path !== '/b.json') || path === '/sync'
+          ? textResponse('denied', { status: 403 })
+          : undefined;
+      expect(await tree.syncToDisk()).toFailWith(
+        /^sync \/a\.json: HTTP 403: denied; sync \/c\.json: HTTP 403: denied; HTTP 403: denied$/
+      );
+      expect(server.contentsOf('/b.json')).toBe('b1');
+      expect(tree.getDirtyPaths()).toEqual(['/a.json', '/c.json']);
+    });
+
+    test('does not end a sync in which nothing reached the server', async () => {
+      const tree = await server.open();
+      tree.saveFileContents('/a.json', 'a1').orThrow();
+      server.intercept = (method) => (method === 'PUT' ? textResponse('denied', { status: 403 }) : undefined);
+      expect(await tree.syncToDisk()).toFailWith(/^sync \/a\.json: HTTP 403: denied$/);
+      expect(server.requests.filter((r) => r === 'POST /sync')).toEqual([]);
+    });
+  });
+
   describe('a change made while an earlier save is being checked', () => {
     let tree: HttpTreeAccessors;
 

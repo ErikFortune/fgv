@@ -79,7 +79,8 @@ const tempSuffix: string = '.fgv-storage-tmp';
  * `:` on is ignored, because Windows reads it as an alternate data stream of the same file,
  * and so are trailing dots and spaces, which Windows strips: `x.fgv-storage-tmp.` and
  * `x.fgv-storage-tmp::$DATA` name the same file as `x.fgv-storage-tmp` there. Such names
- * are reserved on every platform.
+ * are reserved on every platform. The comparison ignores case, because the suffix names the
+ * same file in any case on a case-insensitive filesystem.
  *
  * The trim is a loop rather than a regular expression so that its cost stays linear in
  * the length of a name taken from a request.
@@ -91,7 +92,7 @@ function isReservedName(name: string): boolean {
   while (end > 0 && (stream[end - 1] === '.' || stream[end - 1] === ' ')) {
     end--;
   }
-  return stream.slice(0, end).endsWith(tempSuffix);
+  return stream.slice(0, end).toLowerCase().endsWith(tempSuffix);
 }
 
 function toVersion(contents: string | Buffer): StorageFileVersion {
@@ -108,9 +109,12 @@ function toVersion(contents: string | Buffer): StorageFileVersion {
  *
  * A save writes a temporary file next to the target and renames it over the target, so
  * a failed write leaves the previous contents. If the process stops between the two
- * steps, the temporary file (named `.<name>.<uuid>.fgv-storage-tmp`) is left behind.
- * Listings leave such files out, and a path with a segment of that ending, ignoring
- * trailing dots and spaces, cannot be read, saved, deleted or created.
+ * steps, the temporary file (named `.<uuid>.fgv-storage-tmp`) is left behind.
+ * Listings leave such files out, and a path with a segment of that ending, ignoring case,
+ * trailing dots and spaces and anything from a `:` on, cannot be read, saved, deleted or
+ * created. The replacement keeps an existing file's permission bits. A save refuses a
+ * target that is a symbolic link or has other hard links, which writing in place would
+ * have updated and replacing would not.
  * @public
  */
 export class FsStorageProvider implements IConditionalHttpStorageProvider {
@@ -315,7 +319,10 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
    * @remarks
    * The contents go to a temporary file in the same directory, which then replaces the
    * target, so a write that fails part way leaves the previous contents intact rather
-   * than a truncated file.
+   * than a truncated file. The temporary file is created readable only by its owner and,
+   * when the target exists, takes the target's mode before it replaces it. A target that
+   * is a symbolic link or has other hard links is refused, because replacing it would
+   * not change the file those links share.
    */
   private async _writeFile(
     itemPath: string,
@@ -323,21 +330,59 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
     contents: string,
     contentType?: string
   ): Promise<DetailedResult<IStorageFileResponse, IStorageVersionConflict>> {
-    const directory = path.dirname(absolutePath);
-    const tempPath = path.join(directory, `.${path.basename(absolutePath)}.${randomUUID()}${tempSuffix}`);
+    return (await this._replaceableMode(itemPath, absolutePath)).thenOnSuccess(async (mode) => {
+      const directory = path.dirname(absolutePath);
+      const tempPath = path.join(directory, `.${randomUUID()}${tempSuffix}`);
+      try {
+        await fsp.mkdir(directory, { recursive: true });
+        await fsp.writeFile(tempPath, contents, {
+          encoding: 'utf8',
+          mode: mode === undefined ? 0o666 : 0o600
+        });
+        if (mode !== undefined) {
+          await fsp.chmod(tempPath, mode);
+        }
+        await fsp.rename(tempPath, absolutePath);
+        return succeedWithDetail<IStorageFileResponse, IStorageVersionConflict>({
+          path: normalizeRequestPath(itemPath),
+          contents,
+          contentType,
+          version: toVersion(contents)
+        });
+      } catch (err: unknown) {
+        await fsp.rm(tempPath, { force: true }).catch(() => undefined);
+        return failWithDetail<IStorageFileResponse, IStorageVersionConflict>(
+          `${itemPath}: ${_toMessage(err)}`
+        );
+      }
+    });
+  }
+
+  /**
+   * Finds whether a save may replace the item at a path.
+   * @returns The permission bits of an existing file, which the replacement keeps;
+   * `undefined` if there is no file to keep them from; or `Failure` if the item is a
+   * symbolic link or a file with other hard links.
+   */
+  private async _replaceableMode(
+    itemPath: string,
+    absolutePath: string
+  ): Promise<DetailedResult<number | undefined, IStorageVersionConflict>> {
     try {
-      await fsp.mkdir(directory, { recursive: true });
-      await fsp.writeFile(tempPath, contents, 'utf8');
-      await fsp.rename(tempPath, absolutePath);
-      return succeedWithDetail({
-        path: normalizeRequestPath(itemPath),
-        contents,
-        contentType,
-        version: toVersion(contents)
-      });
+      const stats = await fsp.lstat(absolutePath);
+      if (stats.isSymbolicLink()) {
+        return failWithDetail(
+          `${itemPath}: is a symbolic link, which a save would replace rather than follow`
+        );
+      }
+      if (stats.isFile() && stats.nlink > 1) {
+        return failWithDetail(`${itemPath}: has other hard links, which a save would not update`);
+      }
+      return succeedWithDetail(stats.isFile() ? stats.mode % 0o10000 : undefined);
     } catch (err: unknown) {
-      await fsp.rm(tempPath, { force: true }).catch(() => undefined);
-      return failWithDetail(`${itemPath}: ${_toMessage(err)}`);
+      return _isNotFound(err)
+        ? succeedWithDetail(undefined)
+        : failWithDetail(`${itemPath}: ${_toMessage(err)}`);
     }
   }
 

@@ -192,7 +192,9 @@ describe('conditional writes', () => {
       '/a.json.1234.fgv-storage-tmp.',
       '/d.fgv-storage-tmp. /f.json',
       '/a.json.1234.fgv-storage-tmp::$DATA',
-      '/a.json.1234.fgv-storage-tmp. :s'
+      '/a.json.1234.fgv-storage-tmp. :s',
+      '/a.json.1234.FGV-Storage-Tmp',
+      '/D.FGV-STORAGE-TMP/f.json'
     ])('refuses a reserved name anywhere in the path: %s', async (reserved) => {
       expect(await provider.saveFile(reserved, 'x')).toFailWith(/reserved for temporary files/);
       expect(await provider.saveFileIfVersion(reserved, 'x', null)).toFailWith(/reserved/);
@@ -205,6 +207,69 @@ describe('conditional writes', () => {
         body: JSON.stringify({ path: reserved, contents: 'x' })
       });
       expect(put.status).toBe(400);
+    });
+
+    const posixOnly = process.platform === 'win32' ? test.skip : test;
+
+    posixOnly('keeps the permission bits of a file it replaces', async () => {
+      await save('/secret.txt', 'one');
+      fs.chmodSync(path.join(rootPath, 'secret.txt'), 0o600);
+      await save('/secret.txt', 'two');
+      expect(fs.statSync(path.join(rootPath, 'secret.txt')).mode % 0o1000).toBe(0o600);
+      expect(fs.readFileSync(path.join(rootPath, 'secret.txt'), 'utf8')).toBe('two');
+    });
+
+    posixOnly('creates a new file with the default permission bits', async () => {
+      fs.writeFileSync(path.join(rootPath, 'reference.txt'), '');
+      await save('/new.txt', 'one');
+      expect(fs.statSync(path.join(rootPath, 'new.txt')).mode % 0o1000).toBe(
+        fs.statSync(path.join(rootPath, 'reference.txt')).mode % 0o1000
+      );
+    });
+
+    test('saves a file whose name is as long as the filesystem allows', async () => {
+      const name = `/${'n'.repeat(250)}.json`;
+      await save(name, 'long');
+      expect(await provider.getFile(name)).toSucceedAndSatisfy((file) => expect(file.contents).toBe('long'));
+    });
+
+    test('refuses to replace a symbolic link', async () => {
+      const version = await save('/target.txt', 'target');
+      try {
+        fs.symlinkSync(path.join(rootPath, 'target.txt'), path.join(rootPath, 'link.txt'));
+      } catch {
+        return; // the platform cannot create symbolic links here
+      }
+      expect(await provider.saveFile('/link.txt', 'x')).toFailWith(/link\.txt: is a symbolic link/);
+      expect(await provider.saveFileIfVersion('/link.txt', 'x', version)).toFailWithDetail(
+        /symbolic link/,
+        undefined
+      );
+      expect(fs.lstatSync(path.join(rootPath, 'link.txt')).isSymbolicLink()).toBe(true);
+      expect(fs.readFileSync(path.join(rootPath, 'target.txt'), 'utf8')).toBe('target');
+
+      const app = createStorageRoutes({ providers: new FsStorageProviderFactory({ rootPath }) });
+      fs.mkdirSync(path.join(rootPath, 'default'));
+      fs.symlinkSync(path.join(rootPath, 'target.txt'), path.join(rootPath, 'default', 'link.txt'));
+      const put = await app.request('/file', {
+        method: 'PUT',
+        body: JSON.stringify({ path: '/link.txt', contents: 'x' })
+      });
+      expect(put.status).toBe(400);
+      expect(fs.readFileSync(path.join(rootPath, 'target.txt'), 'utf8')).toBe('target');
+    });
+
+    test('refuses to replace a file with other hard links', async () => {
+      await save('/target.txt', 'target');
+      fs.linkSync(path.join(rootPath, 'target.txt'), path.join(rootPath, 'other.txt'));
+      expect(await provider.saveFile('/target.txt', 'x')).toFailWith(/target\.txt: has other hard links/);
+      expect(fs.readFileSync(path.join(rootPath, 'other.txt'), 'utf8')).toBe('target');
+      expect(fs.readFileSync(path.join(rootPath, 'target.txt'), 'utf8')).toBe('target');
+    });
+
+    test('reports a target it cannot inspect', async () => {
+      await save('/file.txt', 'x');
+      expect(await provider.saveFile('/file.txt/child.txt', 'y')).toFailWith(/child\.txt: .*ENOTDIR/);
     });
 
     test('does not find an item reserved for temporary files', async () => {

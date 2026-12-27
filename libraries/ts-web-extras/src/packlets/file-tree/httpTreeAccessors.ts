@@ -30,6 +30,7 @@ import {
   failWithDetail,
   Logging,
   mapResultsAsync,
+  MessageAggregator,
   type Result,
   succeed,
   succeedWithDetail
@@ -440,6 +441,9 @@ export class HttpTreeAccessors<TCT extends string = string>
    * This prevents the thundering herd that occurs when autoSync fires
    * for every file written during a bulk operation (e.g. restore).
    *
+   * A file that cannot be saved or deleted does not stop the others: it stays dirty, is
+   * not tried again until the next call, and its failure is reported with any others.
+   *
    * Fails if any change could not be saved because the file changed on the server,
    * including a conflict that an automatic sync found since the last call. A conflict
    * that has been reported once does not fail later calls unless the file is changed
@@ -491,56 +495,78 @@ export class HttpTreeAccessors<TCT extends string = string>
     // the first may be in the set when we snapshot, but the rest
     // arrive during the async gaps and must be picked up before
     // we return.
-    let didWork = false;
+    //
+    // A file that fails is held aside until the end, so that it neither stops the files
+    // after it nor is retried within this sync; it is dirty again once the sync returns.
+    const failures = new MessageAggregator();
+    const failedDeletions = new Set<string>();
+    const failedSaves = new Set<string>();
+    let anySynchronized = false;
     while (this._dirtyFiles.size > 0 || this._pendingDeletions.size > 0) {
-      didWork = true;
       // Snapshot and clear so that changes arriving during the async
       // requests land in the live sets for the next iteration.
-      const deletions = new Set(this._pendingDeletions);
-      const dirty = new Set(this._dirtyFiles);
+      const deletions = [...this._pendingDeletions];
+      const dirty = [...this._dirtyFiles];
       this._pendingDeletions.clear();
       this._dirtyFiles.clear();
       for (const path of [...deletions, ...dirty]) {
         this._inFlight.add(path);
       }
 
-      // Each file leaves its snapshot once it is dealt with, so that a failure
-      // restores only the files that still need to be sent.
       for (const path of deletions) {
-        const deleteResult = await this._syncDeletion(path);
-        if (deleteResult.isFailure()) {
-          this._restoreUnsynced(deletions, dirty);
-          return fail(`delete ${path}: ${deleteResult.message}`);
+        const deletion = (await this._syncDeletion(path)).withErrorFormat(
+          (message) => `delete ${path}: ${message}`
+        );
+        if (HttpTreeAccessors._holdIfFailed(deletion, path, failedDeletions, failures)) {
+          anySynchronized = true;
         }
-        deletions.delete(path);
       }
 
       for (const path of dirty) {
-        const saveResult = await this._syncSave(path);
-        if (saveResult.isFailure()) {
-          this._restoreUnsynced(deletions, dirty);
-          return fail(saveResult.message);
+        if (HttpTreeAccessors._holdIfFailed(await this._syncSave(path), path, failedSaves, failures)) {
+          anySynchronized = true;
         }
-        dirty.delete(path);
       }
     }
 
-    if (didWork) {
-      const syncBody: Record<string, unknown> = {};
-      if (this._namespace) {
-        syncBody.namespace = this._namespace;
-      }
+    // The end of a sync is sent only when something reached the server to be flushed.
+    const synced = anySynchronized ? await this._sendSync() : succeed(undefined);
+    this._restoreUnsynced(failedDeletions, failedSaves);
+    return failures.returnOrReport(synced, '; ');
+  }
 
-      const syncResult = await this._requestWithRetry('/sync', ignoredResponse, {
+  /**
+   * Records the outcome of synchronizing one file. A file that failed is held aside, to be
+   * restored once the sync ends, and its failure is collected.
+   * @returns Whether the file was dealt with.
+   */
+  private static _holdIfFailed(
+    result: Result<boolean>,
+    path: string,
+    held: Set<string>,
+    failures: MessageAggregator
+  ): boolean {
+    return result
+      .onFailure((message) => {
+        held.add(path);
+        return fail(message);
+      })
+      .aggregateError(failures)
+      .isSuccess();
+  }
+
+  /** Tells the server that a sync has finished. */
+  private async _sendSync(): Promise<Result<void>> {
+    const syncBody: Record<string, unknown> = {};
+    if (this._namespace) {
+      syncBody.namespace = this._namespace;
+    }
+    return (
+      await this._requestWithRetry('/sync', ignoredResponse, {
         method: 'POST',
         body: JSON.stringify(syncBody)
-      });
-
-      if (syncResult.isFailure()) {
-        return fail(syncResult.message);
-      }
-    }
-    return succeed(undefined);
+      })
+    ).asResult.onSuccess(() => succeed(undefined));
   }
 
   /**
