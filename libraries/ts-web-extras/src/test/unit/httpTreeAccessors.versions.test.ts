@@ -481,6 +481,22 @@ describe('HttpTreeAccessors with a versioned server', () => {
       expect(server.contentsOf('/a.json')).toBe('a1');
     });
 
+    test('is not sent again in the same sync when it is edited after being refused', async () => {
+      const tree = await server.open();
+      tree.saveFileContents('/a.json', 'a1').orThrow();
+      tree.saveFileContents('/c.json', 'c').orThrow();
+      server.intercept = (method, path) => {
+        if (method === 'PUT' && path === '/a.json') {
+          tree.saveFileContents('/a.json', 'a2').orThrow();
+          return jsonResponse({ error: 'too large' }, { status: 422 });
+        }
+        return undefined;
+      };
+      await expectOthersSynced(tree, /sync \/a\.json: HTTP 422/, '/a.json');
+      expect(count('PUT /a.json')).toBe(1);
+      expect(server.contentsOf('/a.json')).toBe('a2');
+    });
+
     test('is held for the next sync while the others are saved, when an earlier save cannot be checked', async () => {
       const tree = await server.open();
       tree.saveFileContents('/a.json', 'a1').orThrow();

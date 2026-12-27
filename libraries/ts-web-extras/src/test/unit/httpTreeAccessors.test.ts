@@ -983,6 +983,61 @@ describe('HttpTreeAccessors', () => {
 
       expect(result).toFailWith(/delete.*data\.json.*delete failed/i);
     });
+
+    test('treats a 404 for a file that is not on the server as deleted, and saves it again', async () => {
+      const { fetchImpl, calls } = makeMockFetch([
+        { ok: true, jsonValue: rootWithOneFile('data.json') },
+        { ok: true, jsonValue: fileResponse('/data.json', '{}') },
+        { ok: false, status: 404, textValue: 'not found' },
+        { ok: false, status: 404, textValue: 'not found' },
+        { ok: true, jsonValue: fileResponse('/new.json', 'again') },
+        { ok: true, jsonValue: { synced: true } }
+      ]);
+      const accessors = (
+        await HttpTreeAccessors.fromHttp({ baseUrl: 'http://localhost:3000', fetchImpl, mutable: true })
+      ).orThrow();
+
+      accessors.saveFileContents('/new.json', 'first').orThrow();
+      accessors.deleteFile('/new.json').orThrow();
+      accessors.saveFileContents('/new.json', 'again').orThrow();
+
+      expect(await accessors.syncToDisk()).toSucceed();
+      expect(calls.slice(2).map((call) => call.init?.method ?? 'GET')).toEqual(['DELETE', 'GET', 'PUT', 'POST']);
+      expect(calls[4].init?.body).toContain('again');
+      expect(accessors.isDirty()).toBe(false);
+    });
+
+    test('keeps a deletion answered 404 when the file is still on the server', async () => {
+      const { fetchImpl } = makeMockFetch([
+        { ok: true, jsonValue: rootWithOneFile('data.json') },
+        { ok: true, jsonValue: fileResponse('/data.json', '{}') },
+        { ok: false, status: 404, textValue: 'cannot delete' },
+        { ok: true, jsonValue: fileResponse('/data.json', '{}') }
+      ]);
+      const accessors = (
+        await HttpTreeAccessors.fromHttp({ baseUrl: 'http://localhost:3000', fetchImpl, mutable: true })
+      ).orThrow();
+
+      accessors.deleteFile('/data.json').orThrow();
+      expect(await accessors.syncToDisk()).toFailWith(/delete \/data\.json:.*cannot delete/i);
+      expect(accessors.getDirtyPaths()).toEqual(['/data.json']);
+    });
+
+    test('reports a 404 deletion that cannot be checked', async () => {
+      const { fetchImpl } = makeMockFetch([
+        { ok: true, jsonValue: rootWithOneFile('data.json') },
+        { ok: true, jsonValue: fileResponse('/data.json', '{}') },
+        { ok: false, status: 404, textValue: 'cannot delete' },
+        { ok: false, status: 401, textValue: 'session expired' }
+      ]);
+      const accessors = (
+        await HttpTreeAccessors.fromHttp({ baseUrl: 'http://localhost:3000', fetchImpl, mutable: true })
+      ).orThrow();
+
+      accessors.deleteFile('/data.json').orThrow();
+      expect(await accessors.syncToDisk()).toFailWith(/cannot delete.*session expired/i);
+      expect(accessors.getDirtyPaths()).toEqual(['/data.json']);
+    });
   });
 
   describe('syncToDisk() - getFileContents failure', () => {

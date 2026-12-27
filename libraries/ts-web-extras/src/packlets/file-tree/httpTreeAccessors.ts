@@ -508,7 +508,7 @@ export class HttpTreeAccessors<TCT extends string = string>
       // Snapshot and clear so that changes arriving during the async
       // requests land in the live sets for the next iteration.
       const deletions = [...this._pendingDeletions].filter((path) => !failedDeletions.has(path));
-      const dirty = [...this._dirtyFiles];
+      const dirty = [...this._dirtyFiles].filter((path) => !failedSaves.has(path));
       this._pendingDeletions.clear();
       this._dirtyFiles.clear();
       for (const path of [...deletions, ...dirty]) {
@@ -611,10 +611,30 @@ export class HttpTreeAccessors<TCT extends string = string>
       method: 'DELETE'
     });
     if (result.isFailure()) {
-      return this._recordConflict(path, result.detail) ? succeed(false) : fail(result.message);
+      if (this._recordConflict(path, result.detail)) {
+        return succeed(false);
+      }
+      const { status = 0 } = { ...result.detail };
+      return version === undefined && status === 404
+        ? this._confirmGone(path, result.message)
+        : fail(result.message);
     }
     this._setVersion(path, undefined);
     return succeed(true);
+  }
+
+  /**
+   * Decides what an unconditional deletion answered with 404 means. A server without file
+   * versions cannot tell this tree whether a file was ever stored, so a file created and
+   * deleted between syncs is deleted there anyway, and the answer is 404. The routes also
+   * answer 404 when a file exists but cannot be deleted, so the file is read to tell the two
+   * apart: only a file that is absent counts as deleted.
+   * @returns `false` if the file is not on the server, so nothing was deleted.
+   */
+  private async _confirmGone(path: string, message: string): Promise<Result<boolean>> {
+    return (await this._readServerFile(path))
+      .withErrorFormat((readMessage) => `${message} (${readMessage})`)
+      .onSuccess((onServer) => (onServer === undefined ? succeed(false) : fail(message)));
   }
 
   /**
