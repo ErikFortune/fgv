@@ -324,27 +324,86 @@ describe('conditional writes', () => {
       expect(fs.readFileSync(path.join(rootPath, 'target.txt'), 'utf8')).toBe('target');
     });
 
+    /** A group other than the process's own that this process may give a file, if any. */
+    function otherGroup(): number | undefined {
+      return process.getuid?.() === 0
+        ? 4321
+        : process.getgroups?.().find((group) => group !== process.getegid?.());
+    }
+
+    /** Spies on `chown` of every file handle. */
+    async function spyOnHandleChown(): Promise<jest.SpyInstance> {
+      const probe = await fs.promises.open(rootPath, 'r');
+      const handlePrototype = Object.getPrototypeOf(probe) as {
+        chown: (uid: number, gid: number) => Promise<void>;
+      };
+      await probe.close();
+      return jest.spyOn(handlePrototype, 'chown');
+    }
+
+    function errorWithCode(code: string): Error {
+      return Object.assign(new Error(`${code}: fchown`), { code });
+    }
+
     posixOnly('keeps the group of a file it replaces', async () => {
+      const gid = otherGroup();
+      if (gid === undefined) {
+        return; // this process may not give a file any other group
+      }
       await save('/shared.txt', 'one');
-      const gid = process.getuid?.() === 0 ? 4321 : process.getgid!();
       fs.chownSync(path.join(rootPath, 'shared.txt'), -1, gid);
       await save('/shared.txt', 'two');
       expect(fs.statSync(path.join(rootPath, 'shared.txt')).gid).toBe(gid);
     });
 
-    posixOnly('leaves the file as it was when its group cannot be kept', async () => {
+    posixOnly('does not change the group of a file that already has it', async () => {
       await save('/shared.txt', 'one');
-      const probe = await fs.promises.open(path.join(rootPath, 'shared.txt'), 'r');
-      const handlePrototype = Object.getPrototypeOf(probe) as {
-        chown: (uid: number, gid: number) => Promise<void>;
-      };
-      await probe.close();
-      const chown = jest
-        .spyOn(handlePrototype, 'chown')
-        .mockRejectedValueOnce(new Error('EPERM: operation not permitted, fchown'));
+      const chown = await spyOnHandleChown();
       try {
-        expect(await provider.saveFile('/shared.txt', 'two')).toFailWith(/shared\.txt: EPERM.*fchown/);
-        expect(chown).toHaveBeenCalledWith(-1, fs.statSync(path.join(rootPath, 'shared.txt')).gid);
+        await save('/shared.txt', 'two');
+        expect(chown).not.toHaveBeenCalled();
+      } finally {
+        chown.mockRestore();
+      }
+    });
+
+    posixOnly('overwrites the file in place when its group cannot be kept', async () => {
+      const gid = otherGroup();
+      if (gid === undefined) {
+        return; // this process may not give a file any other group
+      }
+      const version = await save('/shared.txt', 'one');
+      const file = path.join(rootPath, 'shared.txt');
+      fs.chownSync(file, -1, gid);
+      fs.chmodSync(file, 0o640);
+      const { ino } = fs.statSync(file);
+      const chown = (await spyOnHandleChown()).mockRejectedValue(errorWithCode('EPERM'));
+      try {
+        expect(await provider.saveFileIfVersion('/shared.txt', 'stale', 'not-the-version')).toFailWithDetail(
+          /changed/,
+          expect.objectContaining({ code: 'version-conflict' })
+        );
+        expect(await provider.saveFileIfVersion('/shared.txt', 'two', version)).toSucceed();
+        expect(chown).toHaveBeenCalledWith(-1, gid);
+      } finally {
+        chown.mockRestore();
+      }
+      expect(fs.readdirSync(rootPath)).toEqual(['shared.txt']);
+      expect(fs.readFileSync(file, 'utf8')).toBe('two');
+      expect(fs.statSync(file)).toEqual(expect.objectContaining({ ino, gid }));
+      expect(fs.statSync(file).mode % 0o1000).toBe(0o640);
+    });
+
+    posixOnly('leaves the file as it was when giving it a group fails otherwise', async () => {
+      const gid = otherGroup();
+      if (gid === undefined) {
+        return; // this process may not give a file any other group
+      }
+      await save('/shared.txt', 'one');
+      fs.chownSync(path.join(rootPath, 'shared.txt'), -1, gid);
+      const chown = (await spyOnHandleChown()).mockRejectedValue(errorWithCode('EIO'));
+      try {
+        expect(await provider.saveFile('/shared.txt', 'two')).toFailWith(/shared\.txt: EIO/);
       } finally {
         chown.mockRestore();
       }

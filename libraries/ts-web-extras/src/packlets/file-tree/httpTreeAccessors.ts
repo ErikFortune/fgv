@@ -289,9 +289,11 @@ export class HttpTreeAccessors<TCT extends string = string>
    * stored them all the same. Settled by reading the file before it is next sent.
    */
   private readonly _unconfirmedSaves: Map<string, string> = new Map();
-  /** Deletions and saves that the last sync failed on, which wait for the next call. */
+  /** Deletions and saves that the running or last sync failed on, which wait for the next call. */
   private _heldDeletions: ReadonlySet<string> = new Set();
   private _heldSaves: ReadonlySet<string> = new Set();
+  /** Files changed again after that sync failed on them, which a waiting call sends once more. */
+  private readonly _changedSinceHeld: Set<string> = new Set();
   /** Files taken from the dirty sets by the sync that is running. */
   private readonly _inFlight: Set<string> = new Set();
 
@@ -444,8 +446,10 @@ export class HttpTreeAccessors<TCT extends string = string>
    * This prevents the thundering herd that occurs when autoSync fires
    * for every file written during a bulk operation (e.g. restore).
    *
-   * A file that cannot be saved or deleted does not stop the others: it stays dirty, is
-   * not tried again until the next call, and its failure is reported with any others.
+   * A file that cannot be saved or deleted does not stop the others: it stays dirty and its
+   * failure is reported with any others. It is not tried again within the same sync, but
+   * by the next sync that starts after that one ends, or by a call made while it runs
+   * if the file is changed again after the failure.
    *
    * Fails if any change could not be saved because the file changed on the server,
    * including a conflict that an automatic sync found since the last call. A conflict
@@ -478,10 +482,11 @@ export class HttpTreeAccessors<TCT extends string = string>
       // The in-flight sync drains the queue in a loop, so it normally includes
       // changes made before it finishes. A change that arrives after its last
       // drain is still pending when it completes, and needs another pass.
-      // Files that run failed on wait for the next call, but anything else still
-      // pending gets a sync of its own, whatever the outcome of that run.
+      // Files that run failed on wait for the next call, unless they were changed again
+      // after failing, but anything else still pending gets a sync of its own, whatever
+      // the outcome of that run.
       const result = await this._syncPromise;
-      if (!this._hasWorkOutside(this._heldDeletions, this._heldSaves)) {
+      if (!this._hasWorkOutside(this._stillHeld(this._heldDeletions), this._stillHeld(this._heldSaves))) {
         return result;
       }
     }
@@ -508,6 +513,9 @@ export class HttpTreeAccessors<TCT extends string = string>
     const failures = new MessageAggregator();
     const failedDeletions = new Set<string>();
     const failedSaves = new Set<string>();
+    this._heldDeletions = failedDeletions;
+    this._heldSaves = failedSaves;
+    this._changedSinceHeld.clear();
     // Changes made while the end of the sync is being sent are drained before it returns,
     // so that a caller waiting on this sync is never left with them pending.
     do {
@@ -530,6 +538,10 @@ export class HttpTreeAccessors<TCT extends string = string>
           if (HttpTreeAccessors._holdIfFailed(deletion, path, failedDeletions, failures)) {
             anyWritten = true;
           }
+          if (!failedDeletions.has(path)) {
+            // A save of it that failed earlier in this sync is moot now it is deleted.
+            failedSaves.delete(path);
+          }
         }
 
         for (const path of dirty) {
@@ -549,10 +561,20 @@ export class HttpTreeAccessors<TCT extends string = string>
       }
     } while (this._hasWorkOutside(failedDeletions, failedSaves));
 
-    this._heldDeletions = failedDeletions;
-    this._heldSaves = failedSaves;
     this._restoreUnsynced(failedDeletions, failedSaves);
     return failures.returnOrReport(succeed(undefined), '; ');
+  }
+
+  /** The paths of `held` that have not been changed again since they were held. */
+  private _stillHeld(held: ReadonlySet<string>): ReadonlySet<string> {
+    return new Set([...held].filter((path) => !this._changedSinceHeld.has(path)));
+  }
+
+  /** Records a local change, noting it if a sync has failed on the file and holds it. */
+  private _noteChange(path: string): void {
+    if (this._heldDeletions.has(path) || this._heldSaves.has(path)) {
+      this._changedSinceHeld.add(path);
+    }
   }
 
   /**
@@ -945,6 +967,7 @@ export class HttpTreeAccessors<TCT extends string = string>
 
     this._dirtyFiles.delete(absolutePath);
     this._pendingDeletions.add(absolutePath);
+    this._noteChange(absolutePath);
 
     if (!this._autoSync) {
       return result;
@@ -969,6 +992,7 @@ export class HttpTreeAccessors<TCT extends string = string>
     }
 
     this._dirtyFiles.add(absolutePath);
+    this._noteChange(absolutePath);
     if (!this._autoSync) {
       return result;
     }

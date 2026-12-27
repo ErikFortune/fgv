@@ -120,7 +120,9 @@ function toVersion(contents: string | Buffer): StorageFileVersion {
  * trailing dots and spaces and anything from a `:` on, cannot be read, saved, deleted or
  * created. The replacement keeps an existing file's read, write and execute bits and its
  * group, but not its setuid, setgid or sticky bits, extended ACLs or extended attributes,
- * and is owned by the server process's user. A save refuses a target that is a symbolic
+ * and is owned by the server process's user. If the server may not give the new file the
+ * existing file's group, that save overwrites the file in place instead, as before, which
+ * keeps all of its metadata but is not atomic. A save refuses a target that is a symbolic
  * link or has other hard links, which writing in place would have updated and replacing
  * would not, and any other target that is not a regular file. A conditional save or
  * delete checks this before it reads the target, so it never opens anything else.
@@ -344,6 +346,11 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
 
   /**
    * Writes a file unconditionally. The caller must hold the file's lock.
+   *
+   * @remarks
+   * Saves are atomic replacements, unless the server cannot give the new file the
+   * existing file's group: then that file is overwritten in place, as before, which is not
+   * atomic. See `_replace`.
    */
   private async _writeFile(
     itemPath: string,
@@ -365,9 +372,14 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
    * target, so a write that fails part way leaves the previous contents intact rather
    * than a truncated file. The temporary file is created readable only by its owner and,
    * when the target exists, takes the target's read, write and execute bits and, except on
-   * Windows, its group before it replaces it; if the group cannot be kept, the target is
-   * left as it was. Setuid, setgid and sticky bits, extended ACLs and extended attributes
-   * are not carried over, and the replacement is owned by the server process's user.
+   * Windows, its group before it replaces it. Setuid, setgid and sticky bits, extended ACLs
+   * and extended attributes are not carried over, and the replacement is owned by the
+   * server process's user.
+   *
+   * When the server may not give the temporary file the target's group, the target's mode
+   * bits would apply to a different group, so the temporary file is removed and the target
+   * is overwritten in place instead. That keeps its inode, owner, group, mode and ACLs,
+   * but is not atomic: a write that fails part way can leave it truncated.
    */
   private async _replace(
     itemPath: string,
@@ -384,18 +396,23 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
       // 'wx' never opens a file or link already at the temporary name.
       const handle = await fsp.open(tempPath, 'wx', target === undefined ? 0o666 : 0o600);
       created = true;
+      let keptGroup = true;
       try {
         await handle.writeFile(contents, 'utf8');
         if (target !== undefined) {
           await handle.chmod(target.mode);
-          if (process.platform !== 'win32') {
-            await handle.chown(-1, target.gid);
-          }
+          keptGroup = await _keepGroup(handle, target.gid);
         }
       } finally {
         await handle.close();
       }
-      await fsp.rename(tempPath, absolutePath);
+      if (keptGroup) {
+        await fsp.rename(tempPath, absolutePath);
+      } else {
+        await fsp.rm(tempPath, { force: true });
+        created = false;
+        await _overwriteInPlace(absolutePath, contents);
+      }
       return succeedWithDetail<IStorageFileResponse, IStorageVersionConflict>({
         path: normalizeRequestPath(itemPath),
         contents,
@@ -519,8 +536,42 @@ function _conflict<T>(
   );
 }
 
+/**
+ * Gives a file the group of the file it will replace.
+ * @returns `true` if the file has that group, `false` if the server may not give it that
+ * group. Any other error rejects.
+ */
+async function _keepGroup(handle: fsp.FileHandle, gid: number): Promise<boolean> {
+  if (process.platform === 'win32' || (await handle.stat()).gid === gid) {
+    return true;
+  }
+  return handle.chown(-1, gid).then(
+    () => true,
+    (err: unknown) => (_hasCode(err, 'EPERM') || _hasCode(err, 'EINVAL') ? false : Promise.reject(err))
+  );
+}
+
+/**
+ * Overwrites an existing regular file in place, keeping its inode and metadata. Never
+ * creates the file and never follows a symbolic link to it.
+ */
+async function _overwriteInPlace(absolutePath: string, contents: string): Promise<void> {
+  const { O_WRONLY, O_TRUNC, O_NOFOLLOW } = fs.constants;
+  // Distinct flag bits, so their sum is their union.
+  const handle = await fsp.open(absolutePath, O_WRONLY + O_TRUNC + O_NOFOLLOW);
+  try {
+    await handle.writeFile(contents, 'utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
+function _hasCode(err: unknown, code: string): boolean {
+  return typeof err === 'object' && err !== null && 'code' in err && err.code === code;
+}
+
 function _isNotFound(err: unknown): boolean {
-  return typeof err === 'object' && err !== null && 'code' in err && err.code === 'ENOENT';
+  return _hasCode(err, 'ENOENT');
 }
 
 function _toMessage(err: unknown): string {

@@ -21,7 +21,7 @@
  */
 
 import '@fgv/ts-utils-jest';
-import { Logging } from '@fgv/ts-utils';
+import { Logging, type Result } from '@fgv/ts-utils';
 import { FileTree } from '@fgv/ts-json-base';
 import { HttpTreeAccessors } from '../../packlets/file-tree';
 
@@ -539,6 +539,82 @@ describe('HttpTreeAccessors with a versioned server', () => {
       expect(server.contentsOf('/c.json')).toBe('c');
       expect(tree.getDirtyPaths()).toEqual(['/a.json']);
       expect(server.requests.filter((r) => r === 'PUT /a.json')).toEqual(['PUT /a.json']);
+    });
+
+    /** Refuses the first `refusals` saves of `/a.json`, and runs `atSync` at the first end of a sync. */
+    function refuseA(refusals: number, atSync: () => void): void {
+      let refused = 0;
+      let ended = false;
+      server.intercept = (method, path) => {
+        if (method === 'PUT' && path === '/a.json' && refused < refusals) {
+          refused++;
+          return jsonResponse({ error: 'too large' }, { status: 422 });
+        }
+        if (path === '/sync' && !ended) {
+          ended = true;
+          atSync();
+        }
+        return undefined;
+      };
+    }
+
+    test('is sent once more when changed after failing, with autoSync', async () => {
+      const tree = await server.open({ autoSync: true });
+      refuseA(1, () => tree.saveFileContents('/a.json', 'a2').orThrow());
+      server.requests.splice(0);
+      tree.saveFileContents('/a.json', 'a1').orThrow();
+      tree.saveFileContents('/b.json', 'b1').orThrow();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(server.contentsOf('/a.json')).toBe('a2');
+      expect(tree.isDirty()).toBe(false);
+      expect(server.requests).toEqual([
+        'PUT /a.json',
+        'PUT /b.json',
+        'POST /sync',
+        'PUT /a.json',
+        'POST /sync'
+      ]);
+    });
+
+    test('is sent once more when changed after failing, by a call waiting on the sync', async () => {
+      const tree = await server.open();
+      let second: Promise<Result<void>> | undefined;
+      refuseA(1, () => {
+        tree.saveFileContents('/a.json', 'a2').orThrow();
+        second = tree.syncToDisk();
+      });
+      tree.saveFileContents('/a.json', 'a1').orThrow();
+      tree.saveFileContents('/b.json', 'b1').orThrow();
+      expect(await tree.syncToDisk()).toFailWith(/^sync \/a\.json: HTTP 422/);
+      expect(await second).toSucceed();
+      expect(server.contentsOf('/a.json')).toBe('a2');
+      expect(tree.isDirty()).toBe(false);
+    });
+
+    test('is sent only once more when it keeps failing after a change', async () => {
+      const tree = await server.open({ autoSync: true });
+      refuseA(Number.POSITIVE_INFINITY, () => tree.saveFileContents('/a.json', 'a2').orThrow());
+      server.requests.splice(0);
+      tree.saveFileContents('/a.json', 'a1').orThrow();
+      tree.saveFileContents('/b.json', 'b1').orThrow();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(server.requests.filter((r) => r === 'PUT /a.json')).toEqual(['PUT /a.json', 'PUT /a.json']);
+      expect(tree.getDirtyPaths()).toEqual(['/a.json']);
+    });
+
+    test('is not dirty once it is deleted after its save failed', async () => {
+      const tree = await server.open();
+      server.intercept = (method, path) => {
+        if (method === 'PUT' && path === '/a.json') {
+          tree.deleteFile('/a.json').orThrow();
+          return jsonResponse({ error: 'too large' }, { status: 422 });
+        }
+        return undefined;
+      };
+      tree.saveFileContents('/a.json', 'a1').orThrow();
+      expect(await tree.syncToDisk()).toFailWith(/^sync \/a\.json: HTTP 422/);
+      expect(server.files.has('/a.json')).toBe(false);
+      expect(tree.isDirty()).toBe(false);
     });
 
     test('is not sent again in the same sync when it is edited after being refused', async () => {
