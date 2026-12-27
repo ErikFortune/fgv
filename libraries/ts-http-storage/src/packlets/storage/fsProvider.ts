@@ -120,9 +120,9 @@ function toVersion(contents: string | Buffer): StorageFileVersion {
  * trailing dots and spaces and anything from a `:` on, cannot be read, saved, deleted or
  * created. The replacement keeps an existing file's read, write and execute bits and its
  * group, but not its setuid, setgid or sticky bits, extended ACLs or extended attributes,
- * and is owned by the server process's user. If the server may not give the new file the
- * existing file's group, that save overwrites the file in place instead, as before, which
- * keeps all of its metadata but is not atomic. A save refuses a target that is a symbolic
+ * and is owned by the server process's user. If the server may not, or the filesystem
+ * cannot, give the new file the existing file's group, that save overwrites the file in
+ * place instead, as before, which keeps all of its metadata but is not atomic. A save refuses a target that is a symbolic
  * link or has other hard links, which writing in place would have updated and replacing
  * would not, and any other target that is not a regular file. A conditional save or
  * delete checks this before it reads the target, so it never opens anything else.
@@ -376,10 +376,12 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
    * and extended attributes are not carried over, and the replacement is owned by the
    * server process's user.
    *
-   * When the server may not give the temporary file the target's group, the target's mode
-   * bits would apply to a different group, so the temporary file is removed and the target
-   * is overwritten in place instead. That keeps its inode, owner, group, mode and ACLs,
-   * but is not atomic: a write that fails part way can leave it truncated.
+   * When the server may not, or the filesystem cannot, give the temporary file the target's
+   * group, the target's mode bits would apply to a different group, so the temporary file
+   * is removed and the target is overwritten in place instead. That keeps its inode, owner,
+   * group, mode and ACLs, but is not atomic: a write that fails part way can leave it
+   * truncated. It never recreates the file, so a save of a file deleted by something other
+   * than this server after it was inspected fails with `ENOENT`.
    */
   private async _replace(
     itemPath: string,
@@ -537,9 +539,15 @@ function _conflict<T>(
 }
 
 /**
+ * Errors from `chown` that mean the server may not give a file a group, or that the
+ * filesystem does not support groups, rather than that something went wrong.
+ */
+const groupNotKept: readonly string[] = ['EPERM', 'EINVAL', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS'];
+
+/**
  * Gives a file the group of the file it will replace.
- * @returns `true` if the file has that group, `false` if the server may not give it that
- * group. Any other error rejects.
+ * @returns `true` if the file has that group, `false` if the server may not, or the
+ * filesystem cannot, give it that group. Any other error rejects.
  */
 async function _keepGroup(handle: fsp.FileHandle, gid: number): Promise<boolean> {
   if (process.platform === 'win32' || (await handle.stat()).gid === gid) {
@@ -547,7 +555,7 @@ async function _keepGroup(handle: fsp.FileHandle, gid: number): Promise<boolean>
   }
   return handle.chown(-1, gid).then(
     () => true,
-    (err: unknown) => (_hasCode(err, 'EPERM') || _hasCode(err, 'EINVAL') ? false : Promise.reject(err))
+    (err: unknown) => (groupNotKept.some((code) => _hasCode(err, code)) ? false : Promise.reject(err))
   );
 }
 

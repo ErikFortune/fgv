@@ -510,7 +510,9 @@ export class HttpTreeAccessors<TCT extends string = string>
     // after it nor is retried within this sync; it is dirty again once the sync returns.
     // A save of a file whose deletion failed is held with it, without being sent: it must
     // follow that deletion, which would otherwise remove it when it is retried.
-    const failures = new MessageAggregator();
+    // Failure messages by what failed, in the order they happened, so that one can be
+    // dropped when the failure stops mattering within this sync.
+    const failures = new Map<string, string>();
     const failedDeletions = new Set<string>();
     const failedSaves = new Set<string>();
     this._heldDeletions = failedDeletions;
@@ -535,12 +537,13 @@ export class HttpTreeAccessors<TCT extends string = string>
           const deletion = (await this._syncDeletion(path)).withErrorFormat(
             (message) => `delete ${path}: ${message}`
           );
-          if (HttpTreeAccessors._holdIfFailed(deletion, path, failedDeletions, failures)) {
+          if (this._holdIfFailed(deletion, `delete ${path}`, path, failedDeletions, failures)) {
             anyWritten = true;
           }
           if (!failedDeletions.has(path)) {
             // A save of it that failed earlier in this sync is moot now it is deleted.
             failedSaves.delete(path);
+            failures.delete(`save ${path}`);
           }
         }
 
@@ -548,7 +551,7 @@ export class HttpTreeAccessors<TCT extends string = string>
           if (failedDeletions.has(path)) {
             failedSaves.add(path);
           } else if (
-            HttpTreeAccessors._holdIfFailed(await this._syncSave(path), path, failedSaves, failures)
+            this._holdIfFailed(await this._syncSave(path), `save ${path}`, path, failedSaves, failures)
           ) {
             anyWritten = true;
           }
@@ -557,12 +560,15 @@ export class HttpTreeAccessors<TCT extends string = string>
 
       // The end of a sync is sent only when a file was saved or deleted on the server.
       if (anyWritten) {
-        (await this._sendSync()).aggregateError(failures);
+        (await this._sendSync()).onFailure((message) => {
+          failures.set(`end ${failures.size}`, message);
+          return fail(message);
+        });
       }
     } while (this._hasWorkOutside(failedDeletions, failedSaves));
 
     this._restoreUnsynced(failedDeletions, failedSaves);
-    return failures.returnOrReport(succeed(undefined), '; ');
+    return new MessageAggregator([...failures.values()]).returnOrReport(succeed(undefined), '; ');
   }
 
   /** The paths of `held` that have not been changed again since they were held. */
@@ -590,21 +596,26 @@ export class HttpTreeAccessors<TCT extends string = string>
 
   /**
    * Records the outcome of synchronizing one file. A file that failed is held aside, to be
-   * restored once the sync ends, and its failure is collected.
+   * restored once the sync ends, and its failure is collected under `key`. A file changed
+   * again while its request was in flight is noted as changed since it was held.
    * @returns Whether the file was saved or deleted on the server.
    */
-  private static _holdIfFailed(
+  private _holdIfFailed(
     result: Result<boolean>,
+    key: string,
     path: string,
     held: Set<string>,
-    failures: MessageAggregator
+    failures: Map<string, string>
   ): boolean {
     return result
       .onFailure((message) => {
         held.add(path);
+        failures.set(key, message);
+        if (this._dirtyFiles.has(path) || this._pendingDeletions.has(path)) {
+          this._changedSinceHeld.add(path);
+        }
         return fail(message);
       })
-      .aggregateError(failures)
       .orDefault(false);
   }
 

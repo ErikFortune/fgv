@@ -612,9 +612,52 @@ describe('HttpTreeAccessors with a versioned server', () => {
         return undefined;
       };
       tree.saveFileContents('/a.json', 'a1').orThrow();
-      expect(await tree.syncToDisk()).toFailWith(/^sync \/a\.json: HTTP 422/);
+      expect(await tree.syncToDisk()).toSucceed();
       expect(server.files.has('/a.json')).toBe(false);
       expect(tree.isDirty()).toBe(false);
+    });
+
+    test('still reports the failure of another file once a refused file is deleted', async () => {
+      const tree = await server.open();
+      server.intercept = (method, path) => {
+        if (method === 'PUT' && path === '/a.json') {
+          tree.deleteFile('/a.json').orThrow();
+          return jsonResponse({ error: 'too large' }, { status: 422 });
+        }
+        return method === 'PUT' && path === '/b.json'
+          ? jsonResponse({ error: 'too large' }, { status: 422 })
+          : undefined;
+      };
+      tree.saveFileContents('/a.json', 'a1').orThrow();
+      tree.saveFileContents('/b.json', 'b1').orThrow();
+      expect(await tree.syncToDisk()).toFailWith(/^sync \/b\.json: HTTP 422[^;]*$/);
+      expect(tree.getDirtyPaths()).toEqual(['/b.json']);
+    });
+
+    test('is sent once more when changed while its refused save is in flight, with autoSync', async () => {
+      const tree = await server.open({ autoSync: true });
+      let refused = false;
+      server.intercept = (method, path) => {
+        if (method === 'PUT' && path === '/a.json' && !refused) {
+          refused = true;
+          tree.saveFileContents('/a.json', 'a2').orThrow();
+          return jsonResponse({ error: 'too large' }, { status: 422 });
+        }
+        return undefined;
+      };
+      server.requests.splice(0);
+      tree.saveFileContents('/a.json', 'a1').orThrow();
+      tree.saveFileContents('/b.json', 'b1').orThrow();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(server.contentsOf('/a.json')).toBe('a2');
+      expect(tree.isDirty()).toBe(false);
+      expect(server.requests).toEqual([
+        'PUT /a.json',
+        'PUT /b.json',
+        'POST /sync',
+        'PUT /a.json',
+        'POST /sync'
+      ]);
     });
 
     test('is not sent again in the same sync when it is edited after being refused', async () => {
