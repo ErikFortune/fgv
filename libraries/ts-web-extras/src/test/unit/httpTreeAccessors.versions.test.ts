@@ -49,6 +49,8 @@ class VersionedServer {
   public readonly writes: string[] = [];
   /** When set, may answer a request instead of the server. */
   public intercept: ((method: string, path: string) => Response | undefined) | undefined;
+  /** Whether to accept a stale save of exactly what is stored, as `FsStorageProvider` does. */
+  public resubmissionsSucceed: boolean = false;
   private _next: number = 1;
 
   public stopIntercepting(): void {
@@ -85,6 +87,9 @@ class VersionedServer {
     }
     const ifVersion = method === 'PUT' ? body.ifVersion : url.searchParams.get('ifVersion');
     this.writes.push(`${method} ${path} ${ifVersion}`);
+    if (this.resubmissionsSucceed && method === 'PUT' && body.contents === current?.contents) {
+      return jsonResponse({ path, ...current });
+    }
     if (ifVersion !== (current?.version ?? null)) {
       return VersionedServer.conflict(current?.version ?? null);
     }
@@ -283,7 +288,7 @@ describe('HttpTreeAccessors with a versioned server', () => {
         method !== 'GET' && path === '/b.json' ? textResponse('no', { status: 400 }) : undefined;
       tree.saveFileContents('/a.json', 'mine').orThrow();
       tree.saveFileContents('/b.json', 'b1').orThrow();
-      expect(await tree.syncToDisk()).toFailWith(/\/b\.json.*400/);
+      expect(await tree.syncToDisk()).toFailWith(/\/b\.json.*400.*changed on the server.*\/a\.json/);
       server.stopIntercepting();
       expect(await tree.syncToDisk()).toSucceed();
       expect(server.contentsOf('/b.json')).toBe('b1');
@@ -370,6 +375,55 @@ describe('HttpTreeAccessors with a versioned server', () => {
       expect(tree.getConflicts()).toEqual([{ path: '/a.json', currentVersion: 'v4' }]);
     });
 
+    test('succeeds when called from onConflict, and the sync that found the conflict succeeds too', async () => {
+      const overwrites: Promise<unknown>[] = [];
+      const tree: HttpTreeAccessors = await server.open({
+        onConflict: ({ path }) => {
+          overwrites.push(tree.overwriteConflict(path).then((result) => expect(result).toSucceedWith(path)));
+        }
+      });
+      server.put('/a.json', 'newer');
+      tree.saveFileContents('/a.json', 'mine').orThrow();
+      expect(await tree.syncToDisk()).toSucceed();
+      await Promise.all(overwrites);
+      expect(overwrites).toHaveLength(1);
+      expect(server.contentsOf('/a.json')).toBe('mine');
+      expect(tree.isDirty()).toBe(false);
+    });
+
+    test('saves the file when a sync that found its conflict is still finishing', async () => {
+      const tree = await server.open();
+      let overwrite: Promise<unknown> | undefined;
+      server.intercept = (method, path) => {
+        if (path === '/sync' && overwrite === undefined) {
+          overwrite = tree
+            .overwriteConflict('/a.json')
+            .then((result) => expect(result).toSucceedWith('/a.json'));
+        }
+        return undefined;
+      };
+      server.put('/a.json', 'newer');
+      tree.saveFileContents('/a.json', 'mine').orThrow();
+      await tree.syncToDisk();
+      await overwrite;
+      expect(overwrite).toBeDefined();
+      expect(server.contentsOf('/a.json')).toBe('mine');
+      expect(tree.isDirty()).toBe(false);
+    });
+
+    test('is not affected by a conflict in another file, which is still reported', async () => {
+      const tree = await server.open({ autoSync: true });
+      server.put('/a.json', 'newer');
+      server.put('/b.json', 'newer');
+      tree.saveFileContents('/a.json', 'mine').orThrow();
+      tree.saveFileContents('/b.json', 'mine').orThrow();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(tree.getConflicts()).toHaveLength(2);
+      expect(await tree.overwriteConflict('/a.json')).toSucceedWith('/a.json');
+      expect(server.contentsOf('/a.json')).toBe('mine');
+      expect(await tree.syncToDisk()).toFailWith(/server: \/b\.json$/);
+    });
+
     test('fails for a file that is not in conflict', async () => {
       const tree = await server.open();
       expect(await tree.overwriteConflict('/a.json')).toFailWith(/\/a\.json: not in conflict/);
@@ -429,6 +483,50 @@ describe('HttpTreeAccessors with a versioned server', () => {
       expect(tree.isDirty()).toBe(false);
     });
 
+    test('saves a change that arrives while a sync that found a conflict is finishing', async () => {
+      const tree = await server.open({ autoSync: true });
+      let sent = false;
+      server.intercept = (method, path) => {
+        if (path === '/sync' && !sent) {
+          sent = true;
+          tree.saveFileContents('/b.json', 'late').orThrow();
+        }
+        return undefined;
+      };
+      server.put('/a.json', 'newer');
+      tree.saveFileContents('/a.json', 'mine').orThrow();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(server.contentsOf('/b.json')).toBe('late');
+      expect(tree.getDirtyPaths()).toEqual(['/a.json']);
+    });
+
+    test('callers that arrive together all see a conflict an automatic sync found', async () => {
+      const tree = await server.open({ autoSync: true });
+      server.put('/a.json', 'newer');
+      tree.saveFileContents('/a.json', 'mine').orThrow();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const results = await Promise.all([tree.syncToDisk(), tree.syncToDisk()]);
+      expect(results[0]).toFailWith(/\/a\.json/);
+      expect(results[1]).toFailWith(/\/a\.json/);
+    });
+
+    test('a file deleted while a sync is sending does not block later syncs', async () => {
+      const tree = await server.open();
+      let deleted = false;
+      server.intercept = (method, path) => {
+        if (method === 'PUT' && path === '/a.json' && !deleted) {
+          deleted = true;
+          tree.deleteFile('/b.json').orThrow();
+        }
+        return undefined;
+      };
+      tree.saveFileContents('/a.json', 'a1').orThrow();
+      tree.saveFileContents('/b.json', 'b1').orThrow();
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(server.writes).toEqual(['PUT /a.json v1', 'DELETE /b.json v2']);
+      expect(tree.isDirty()).toBe(false);
+    });
+
     test('does not retry because a response body happens to contain a retryable status', async () => {
       const tree = await server.open();
       let attempts = 0;
@@ -457,6 +555,83 @@ describe('HttpTreeAccessors with a versioned server', () => {
       tree.saveFileContents('/a.json', 'mine').orThrow();
       expect(await tree.syncToDisk()).toFailWith(/428/);
       expect(attempts).toBe(1);
+    });
+  });
+
+  describe('when the server stored a save but the tree was told that it failed', () => {
+    let tree: HttpTreeAccessors;
+
+    /** Lets the server store the next save of a file, then answers with a failure. */
+    function loseResponse(path: string): void {
+      server.intercept = (method, requestPath) => {
+        if (method !== 'PUT' || requestPath !== path) {
+          return undefined;
+        }
+        server.stopIntercepting();
+        server.put(path, tree.getFileContents(path).orThrow());
+        return textResponse('gateway gave up', { status: 504 });
+      };
+    }
+
+    beforeEach(async () => {
+      server.resubmissionsSucceed = true;
+      tree = await server.open();
+    });
+
+    test('a later delete removes the file', async () => {
+      tree.saveFileContents('/new.json', 'n').orThrow();
+      loseResponse('/new.json');
+      expect(await tree.syncToDisk()).toFailWith(/504/);
+      expect(server.files.has('/new.json')).toBe(true);
+      tree.deleteFile('/new.json').orThrow();
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(server.files.has('/new.json')).toBe(false);
+    });
+
+    test('a later save is not a conflict with the earlier one', async () => {
+      tree.saveFileContents('/a.json', 'a1').orThrow();
+      loseResponse('/a.json');
+      expect(await tree.syncToDisk()).toFailWith(/504/);
+      tree.saveFileContents('/a.json', 'a2').orThrow();
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(server.contentsOf('/a.json')).toBe('a2');
+    });
+
+    test.each<[string, () => void]>([
+      ['save', () => tree.saveFileContents('/a.json', 'a2').orThrow()],
+      ['delete', () => tree.deleteFile('/a.json').orThrow()]
+    ])("a later %s does not overwrite someone else's change", async (__name, change) => {
+      tree.saveFileContents('/a.json', 'a1').orThrow();
+      loseResponse('/a.json');
+      expect(await tree.syncToDisk()).toFailWith(/504/);
+      server.put('/a.json', 'theirs');
+      change();
+      expect(await tree.syncToDisk()).toFailWith(/changed on the server.*\/a\.json/);
+      expect(server.contentsOf('/a.json')).toBe('theirs');
+    });
+
+    test('a later delete is kept until the server can be reached', async () => {
+      tree.saveFileContents('/new.json', 'n').orThrow();
+      loseResponse('/new.json');
+      expect(await tree.syncToDisk()).toFailWith(/504/);
+      tree.deleteFile('/new.json').orThrow();
+      server.intercept = (method) =>
+        method === 'PUT' ? textResponse('still down', { status: 504 }) : undefined;
+      expect(await tree.syncToDisk()).toFailWith(/delete \/new\.json.*504/);
+      expect(tree.getDirtyPaths()).toEqual(['/new.json']);
+      server.stopIntercepting();
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(server.files.has('/new.json')).toBe(false);
+    });
+
+    test('a file that the server refused to create can be deleted', async () => {
+      server.intercept = (method) =>
+        method === 'PUT' ? textResponse('bad contents', { status: 400 }) : undefined;
+      tree.saveFileContents('/new.json', 'n').orThrow();
+      expect(await tree.syncToDisk()).toFailWith(/400/);
+      tree.deleteFile('/new.json').orThrow();
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(tree.isDirty()).toBe(false);
     });
   });
 });

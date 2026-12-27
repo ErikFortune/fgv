@@ -231,8 +231,12 @@ export class HttpTreeAccessors<TCT extends string = string>
   /** Last known server version of each file, by absolute path. */
   private readonly _versions: Map<string, string>;
   private readonly _conflicts: Map<string, IHttpTreeConflict> = new Map();
-  /** Conflicts found since the last explicit `syncToDisk`, which must report them. */
-  private readonly _unreportedConflicts: Set<string> = new Set();
+  /** Order in which conflicts were last found, by path, so that each `syncToDisk` can report the new ones. */
+  private readonly _conflictOrder: Map<string, number> = new Map();
+  private _lastConflict: number = 0;
+  private _lastReportedConflict: number = 0;
+  /** Contents of saves that failed, by absolute path. The server may have stored them all the same. */
+  private readonly _unconfirmedSaves: Map<string, string> = new Map();
   /** Files taken from the dirty sets by the sync that is running. */
   private readonly _inFlight: Set<string> = new Set();
 
@@ -294,12 +298,24 @@ export class HttpTreeAccessors<TCT extends string = string>
    * @returns A promise that resolves to a result indicating success or failure.
    */
   public async syncToDisk(): Promise<Result<void>> {
+    // Read before waiting, so that callers sharing a sync all see its conflicts.
+    const reported = this._lastReportedConflict;
     const result = await this._sync();
-    const unreported = [...this._unreportedConflicts];
-    this._unreportedConflicts.clear();
-    return result.isSuccess() && unreported.length > 0 ? this._conflictFailure(unreported) : result;
+    const unreported = [...this._conflictOrder]
+      .filter(([path, order]) => order > reported && this._conflicts.has(path))
+      .map(([path]) => path);
+    this._lastReportedConflict = this._lastConflict;
+    if (unreported.length === 0) {
+      return result;
+    }
+    const message = this._conflictMessage(unreported);
+    return fail(result.isFailure() ? `${result.message}; ${message}` : message);
   }
 
+  /**
+   * Runs a sync, or waits for the one that is running. Conflicts are recorded but are
+   * not a failure here, because the other files were still saved.
+   */
   private async _sync(): Promise<Result<void>> {
     while (this._syncPromise) {
       // The in-flight sync drains the queue in a loop, so it normally includes
@@ -326,7 +342,6 @@ export class HttpTreeAccessors<TCT extends string = string>
     // arrive during the async gaps and must be picked up before
     // we return.
     let didWork = false;
-    const conflicted: Set<string> = new Set();
     while (this._dirtyFiles.size > 0 || this._pendingDeletions.size > 0) {
       didWork = true;
       // Snapshot and clear so that changes arriving during the async
@@ -339,74 +354,24 @@ export class HttpTreeAccessors<TCT extends string = string>
         this._inFlight.add(path);
       }
 
+      // Each file leaves its snapshot once it is dealt with, so that a failure
+      // restores only the files that still need to be sent.
       for (const path of deletions) {
-        if (this._reportIfInConflict(path)) {
-          conflicted.add(path);
-          continue;
-        }
-        const version = this._getVersion(path);
-        if (this._versioned && version === undefined) {
-          // The server has no such file: it was created and deleted between syncs.
-          continue;
-        }
-        const query = new URLSearchParams();
-        query.set('path', path);
-        if (this._namespace) {
-          query.set('namespace', this._namespace);
-        }
-        if (version !== undefined) {
-          query.set('ifVersion', version);
-        }
-
-        const deleteResult = await this._requestWithRetry<{ deleted: boolean }>(`/file?${query.toString()}`, {
-          method: 'DELETE'
-        });
+        const deleteResult = await this._syncDeletion(path);
         if (deleteResult.isFailure()) {
-          if (this._recordConflict(path, deleteResult.detail)) {
-            conflicted.add(path);
-            continue;
-          }
           this._restoreUnsynced(deletions, dirty);
           return fail(`delete ${path}: ${deleteResult.message}`);
         }
-        this._setVersion(path, undefined);
+        deletions.delete(path);
       }
 
       for (const path of dirty) {
-        if (this._reportIfInConflict(path)) {
-          conflicted.add(path);
-          continue;
-        }
-        const contentsResult = this.getFileContents(path);
-        if (contentsResult.isFailure()) {
-          this._restoreUnsynced(deletions, dirty);
-          return fail(`${path}: ${contentsResult.message}`);
-        }
-
-        const body: Record<string, unknown> = {
-          path,
-          contents: contentsResult.value
-        };
-        if (this._namespace) {
-          body.namespace = this._namespace;
-        }
-        if (this._versioned) {
-          body.ifVersion = this._getVersion(path) ?? null;
-        }
-
-        const saveResult = await this._requestWithRetry<IHttpStorageFileResponse>('/file', {
-          method: 'PUT',
-          body: JSON.stringify(body)
-        });
+        const saveResult = await this._syncSave(path);
         if (saveResult.isFailure()) {
-          if (this._recordConflict(path, saveResult.detail)) {
-            conflicted.add(path);
-            continue;
-          }
           this._restoreUnsynced(deletions, dirty);
-          return fail(`sync ${path}: ${saveResult.message}`);
+          return fail(saveResult.message);
         }
-        this._setVersion(path, saveResult.value.version);
+        dirty.delete(path);
       }
     }
 
@@ -425,15 +390,124 @@ export class HttpTreeAccessors<TCT extends string = string>
         return fail(syncResult.message);
       }
     }
-    return conflicted.size > 0 ? this._conflictFailure([...conflicted]) : succeed(undefined);
+    return succeed(undefined);
+  }
+
+  /**
+   * Deletes one file on the server.
+   * @returns `true` if the file is gone, `false` if it was set aside as a conflict.
+   */
+  private async _syncDeletion(path: string): Promise<Result<boolean>> {
+    if (this._reportIfInConflict(path)) {
+      return succeed(false);
+    }
+    const unconfirmed = this._unconfirmedSaves.get(this.resolveAbsolutePath(path));
+    if (unconfirmed !== undefined) {
+      // The file may be on the server at a version this tree never saw. Sending the
+      // same save again is harmless, and its response has the version to delete.
+      const confirmed = await this._putFile(path, unconfirmed);
+      if (confirmed.isFailure() && !HttpTreeAccessors._isRefusal(confirmed.detail)) {
+        return fail(confirmed.message);
+      }
+      if (this._conflicts.has(this.resolveAbsolutePath(path))) {
+        return succeed(false);
+      }
+    }
+    const version = this._getVersion(path);
+    if (this._versioned && version === undefined) {
+      // The server has no such file: it was created and deleted between syncs.
+      return succeed(true);
+    }
+    const query = new URLSearchParams();
+    query.set('path', path);
+    if (this._namespace) {
+      query.set('namespace', this._namespace);
+    }
+    if (version !== undefined) {
+      query.set('ifVersion', version);
+    }
+
+    const result = await this._requestWithRetry<{ deleted: boolean }>(`/file?${query.toString()}`, {
+      method: 'DELETE'
+    });
+    if (result.isFailure()) {
+      return this._recordConflict(path, result.detail) ? succeed(false) : fail(result.message);
+    }
+    this._setVersion(path, undefined);
+    return succeed(true);
+  }
+
+  /**
+   * Saves one file on the server.
+   * @returns `true` if the file was saved, `false` if there was nothing to save because it
+   * was set aside as a conflict or has since been deleted locally.
+   */
+  private async _syncSave(path: string): Promise<Result<boolean>> {
+    if (this._reportIfInConflict(path)) {
+      return succeed(false);
+    }
+    if (this.getItem(this.resolveAbsolutePath(path)).isFailure()) {
+      // Deleted locally since it was saved. The deletion is synchronized separately.
+      return succeed(false);
+    }
+    const contentsResult = this.getFileContents(path);
+    if (contentsResult.isFailure()) {
+      return fail(`${path}: ${contentsResult.message}`);
+    }
+    const contents = contentsResult.value;
+
+    const unconfirmed = this._unconfirmedSaves.get(this.resolveAbsolutePath(path));
+    if (unconfirmed !== undefined && unconfirmed !== contents) {
+      // If the server did store the earlier save, its version is not the one this tree
+      // knows, and saving now would look like a conflict with someone else's change.
+      // Whether this works or not, the save below decides the outcome.
+      await this._putFile(path, unconfirmed);
+      if (this._conflicts.has(this.resolveAbsolutePath(path))) {
+        return succeed(false);
+      }
+    }
+    const result = await this._putFile(path, contents);
+    return result.isSuccess() ? result : fail(`sync ${path}: ${result.message}`);
+  }
+
+  /**
+   * Sends one save.
+   * @returns `true` if the file was saved, `false` if it was set aside as a conflict.
+   */
+  private async _putFile(path: string, contents: string): Promise<DetailedResult<boolean, IRequestFailure>> {
+    const body: Record<string, unknown> = { path, contents };
+    if (this._namespace) {
+      body.namespace = this._namespace;
+    }
+    if (this._versioned) {
+      body.ifVersion = this._getVersion(path) ?? null;
+    }
+
+    const result = await this._requestWithRetry<IHttpStorageFileResponse>('/file', {
+      method: 'PUT',
+      body: JSON.stringify(body)
+    });
+    if (result.isSuccess()) {
+      this._setVersion(path, result.value.version);
+      return succeedWithDetail(true);
+    }
+    if (this._recordConflict(path, result.detail)) {
+      return succeedWithDetail(false);
+    }
+    if (this._versioned) {
+      this._unconfirmedSaves.set(this.resolveAbsolutePath(path), contents);
+    }
+    return failWithDetail(result.message, result.detail);
   }
 
   private _getVersion(path: string): string | undefined {
     return this._versions.get(this.resolveAbsolutePath(path));
   }
 
+  /** Records the outcome of a request that the server confirmed. */
   private _setVersion(path: string, version: string | undefined): void {
     const absolutePath = this.resolveAbsolutePath(path);
+    this._unconfirmedSaves.delete(absolutePath);
     if (version === undefined) {
       this._versions.delete(absolutePath);
     } else {
@@ -466,6 +540,7 @@ export class HttpTreeAccessors<TCT extends string = string>
       .onSuccess(({ currentVersion }) => {
         const conflict = { path: this.resolveAbsolutePath(path), currentVersion };
         this._conflicts.set(conflict.path, conflict);
+        this._unconfirmedSaves.delete(conflict.path);
         this._reportConflict(conflict);
         return succeed(true);
       })
@@ -473,15 +548,16 @@ export class HttpTreeAccessors<TCT extends string = string>
   }
 
   private _reportConflict(conflict: IHttpTreeConflict): void {
-    this._unreportedConflicts.add(conflict.path);
+    this._conflictOrder.set(conflict.path, ++this._lastConflict);
+    this._logger.warn(this._conflictMessage([conflict.path]));
     captureResult(() => this._onConflict?.(conflict)).onFailure((message) => {
       this._logger.error(`onConflict threw for ${conflict.path}: ${message}`);
       return fail(message);
     });
   }
 
-  private _conflictFailure(paths: ReadonlyArray<string>): Result<void> {
-    return fail(`not saved because the file changed on the server: ${paths.join(', ')}`);
+  private _conflictMessage(paths: ReadonlyArray<string>): string {
+    return `not saved because the file changed on the server: ${paths.join(', ')}`;
   }
 
   /**
@@ -510,33 +586,30 @@ export class HttpTreeAccessors<TCT extends string = string>
       return fail(`${absolutePath}: not in conflict`);
     }
     this._conflicts.delete(absolutePath);
-    this._unreportedConflicts.delete(absolutePath);
     this._setVersion(absolutePath, conflict.currentVersion ?? undefined);
     if (this.getItem(absolutePath).isSuccess()) {
       this._dirtyFiles.add(absolutePath);
     } else {
       this._pendingDeletions.add(absolutePath);
     }
-    return (await this.syncToDisk()).onSuccess(() => succeed(absolutePath));
+    const result = await this._sync();
+    // Conflicts in other files do not affect the outcome for this one.
+    return this._conflicts.has(absolutePath)
+      ? fail(this._conflictMessage([absolutePath]))
+      : result.onSuccess(() => succeed(absolutePath));
   }
 
   /**
    * Restores snapshotted items back into the live dirty sets so they
    * are retried on the next sync attempt. Items that were added to
-   * the live sets while the sync was in flight are preserved. Files in
-   * conflict are tracked separately, so they are not restored.
+   * the live sets while the sync was in flight are preserved.
    */
   private _restoreUnsynced(deletions: Set<string>, dirty: Set<string>): void {
-    const isUnresolved = (path: string): boolean => this._conflicts.has(this.resolveAbsolutePath(path));
     for (const path of deletions) {
-      if (!isUnresolved(path)) {
-        this._pendingDeletions.add(path);
-      }
+      this._pendingDeletions.add(path);
     }
     for (const path of dirty) {
-      if (!isUnresolved(path)) {
-        this._dirtyFiles.add(path);
-      }
+      this._dirtyFiles.add(path);
     }
   }
 
@@ -686,6 +759,12 @@ export class HttpTreeAccessors<TCT extends string = string>
     }
     /* c8 ignore next 1 - defensive coding: loop always returns */
     return failWithDetail('retry loop exited unexpectedly');
+  }
+
+  /** Tests whether the server answered that it will not do what was asked. */
+  private static _isRefusal(failure: IRequestFailure | undefined): boolean {
+    const { status = 0 } = { ...failure };
+    return status >= 400 && status < 500;
   }
 
   /**
