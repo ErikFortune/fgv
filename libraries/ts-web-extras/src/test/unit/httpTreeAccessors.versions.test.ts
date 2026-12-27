@@ -524,6 +524,60 @@ describe('HttpTreeAccessors with a versioned server', () => {
       expect(tree.getDirtyPaths()).toEqual(['/a.json', '/c.json']);
     });
 
+    async function expectDeletionThenSave(tree: HttpTreeAccessors): Promise<void> {
+      expect(await tree.syncToDisk()).toFailWith(/^delete \/a\.json: HTTP 401: expired$/);
+      expect(server.requests.filter((r) => r.endsWith('/a.json'))).toEqual(['DELETE /a.json']);
+      expect(server.contentsOf('/a.json')).toBe('a');
+      expect(tree.getDirtyPaths()).toContain('/a.json');
+
+      server.stopIntercepting();
+      server.requests.splice(0);
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(server.requests.filter((r) => r.endsWith('/a.json'))).toEqual(['DELETE /a.json', 'PUT /a.json']);
+      expect(server.contentsOf('/a.json')).toBe('again');
+      expect(tree.isDirty()).toBe(false);
+
+      server.requests.splice(0);
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(server.requests).toEqual([]);
+      expect(server.contentsOf('/a.json')).toBe('again');
+    }
+
+    test('holds a re-created file whose deletion failed, so that the deletion is sent first', async () => {
+      const tree = await server.open();
+      server.requests.splice(0);
+      tree.deleteFile('/a.json').orThrow();
+      tree.saveFileContents('/a.json', 'again').orThrow();
+      server.intercept = (method) =>
+        method === 'DELETE' ? textResponse('expired', { status: 401 }) : undefined;
+      await expectDeletionThenSave(tree);
+    });
+
+    test('holds a file re-created while its failed deletion was being sent', async () => {
+      const tree = await server.open();
+      server.requests.splice(0);
+      tree.deleteFile('/a.json').orThrow();
+      server.intercept = (method) => {
+        if (method !== 'DELETE') {
+          return undefined;
+        }
+        tree.saveFileContents('/a.json', 'again').orThrow();
+        tree.deleteFile('/a.json').orThrow();
+        tree.saveFileContents('/a.json', 'again').orThrow();
+        return textResponse('expired', { status: 401 });
+      };
+      await expectDeletionThenSave(tree);
+    });
+
+    test('does not end a sync that changed nothing on the server', async () => {
+      const tree = await server.open();
+      tree.saveFileContents('/new.json', 'x').orThrow();
+      tree.deleteFile('/new.json').orThrow();
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(server.requests.filter((r) => !r.startsWith('GET'))).toEqual([]);
+      expect(tree.isDirty()).toBe(false);
+    });
+
     test('does not end a sync in which nothing reached the server', async () => {
       const tree = await server.open();
       tree.saveFileContents('/a.json', 'a1').orThrow();
@@ -797,6 +851,8 @@ describe('HttpTreeAccessors with a versioned server', () => {
       };
       server.put('/a.json', 'newer');
       tree.saveFileContents('/a.json', 'mine').orThrow();
+      // Another file is saved, so that the sync is still ending on the server.
+      tree.saveFileContents('/c.json', 'c').orThrow();
       await tree.syncToDisk();
       await overwrite;
       expect(overwrite).toBeDefined();
@@ -888,6 +944,8 @@ describe('HttpTreeAccessors with a versioned server', () => {
       };
       server.put('/a.json', 'newer');
       tree.saveFileContents('/a.json', 'mine').orThrow();
+      // Another file is saved, so that the sync is still ending on the server.
+      tree.saveFileContents('/c.json', 'c').orThrow();
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(server.contentsOf('/b.json')).toBe('late');
       expect(tree.getDirtyPaths()).toEqual(['/a.json']);

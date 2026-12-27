@@ -498,14 +498,16 @@ export class HttpTreeAccessors<TCT extends string = string>
     //
     // A file that fails is held aside until the end, so that it neither stops the files
     // after it nor is retried within this sync; it is dirty again once the sync returns.
+    // A save of a file whose deletion failed is held with it, without being sent: it must
+    // follow that deletion, which would otherwise remove it when it is retried.
     const failures = new MessageAggregator();
     const failedDeletions = new Set<string>();
     const failedSaves = new Set<string>();
-    let anySynchronized = false;
+    let anyWritten = false;
     while (this._dirtyFiles.size > 0 || this._pendingDeletions.size > 0) {
       // Snapshot and clear so that changes arriving during the async
       // requests land in the live sets for the next iteration.
-      const deletions = [...this._pendingDeletions];
+      const deletions = [...this._pendingDeletions].filter((path) => !failedDeletions.has(path));
       const dirty = [...this._dirtyFiles];
       this._pendingDeletions.clear();
       this._dirtyFiles.clear();
@@ -518,19 +520,21 @@ export class HttpTreeAccessors<TCT extends string = string>
           (message) => `delete ${path}: ${message}`
         );
         if (HttpTreeAccessors._holdIfFailed(deletion, path, failedDeletions, failures)) {
-          anySynchronized = true;
+          anyWritten = true;
         }
       }
 
       for (const path of dirty) {
-        if (HttpTreeAccessors._holdIfFailed(await this._syncSave(path), path, failedSaves, failures)) {
-          anySynchronized = true;
+        if (failedDeletions.has(path)) {
+          failedSaves.add(path);
+        } else if (HttpTreeAccessors._holdIfFailed(await this._syncSave(path), path, failedSaves, failures)) {
+          anyWritten = true;
         }
       }
     }
 
-    // The end of a sync is sent only when something reached the server to be flushed.
-    const synced = anySynchronized ? await this._sendSync() : succeed(undefined);
+    // The end of a sync is sent only when a file was saved or deleted on the server.
+    const synced = anyWritten ? await this._sendSync() : succeed(undefined);
     this._restoreUnsynced(failedDeletions, failedSaves);
     return failures.returnOrReport(synced, '; ');
   }
@@ -538,7 +542,7 @@ export class HttpTreeAccessors<TCT extends string = string>
   /**
    * Records the outcome of synchronizing one file. A file that failed is held aside, to be
    * restored once the sync ends, and its failure is collected.
-   * @returns Whether the file was dealt with.
+   * @returns Whether the file was saved or deleted on the server.
    */
   private static _holdIfFailed(
     result: Result<boolean>,
@@ -552,7 +556,7 @@ export class HttpTreeAccessors<TCT extends string = string>
         return fail(message);
       })
       .aggregateError(failures)
-      .isSuccess();
+      .orDefault(false);
   }
 
   /** Tells the server that a sync has finished. */
@@ -571,7 +575,8 @@ export class HttpTreeAccessors<TCT extends string = string>
 
   /**
    * Deletes one file on the server.
-   * @returns `true` if the file is gone, `false` if it was set aside as a conflict.
+   * @returns `true` if a deletion was sent, `false` if the file was set aside as a conflict
+   * or the server never had it.
    */
   private async _syncDeletion(path: string): Promise<Result<boolean>> {
     if (this._reportIfInConflict(path)) {
@@ -584,13 +589,14 @@ export class HttpTreeAccessors<TCT extends string = string>
 
   /**
    * Sends one deletion, conditional on the version this tree last knew.
-   * @returns `true` if the file is gone, `false` if it was set aside as a conflict.
+   * @returns `true` if a deletion was sent, `false` if the file was set aside as a conflict
+   * or the server never had it.
    */
   private async _sendDeletion(path: string): Promise<Result<boolean>> {
     const version = this._versions.get(path);
     if (this._versioned && version === undefined) {
       // The server has no such file: it was created and deleted between syncs.
-      return succeed(true);
+      return succeed(false);
     }
     const query = new URLSearchParams();
     query.set('path', this._serverPath(path));

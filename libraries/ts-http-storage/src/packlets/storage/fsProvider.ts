@@ -112,9 +112,10 @@ function toVersion(contents: string | Buffer): StorageFileVersion {
  * steps, the temporary file (named `.<uuid>.fgv-storage-tmp`) is left behind.
  * Listings leave such files out, and a path with a segment of that ending, ignoring case,
  * trailing dots and spaces and anything from a `:` on, cannot be read, saved, deleted or
- * created. The replacement keeps an existing file's permission bits. A save refuses a
- * target that is a symbolic link or has other hard links, which writing in place would
- * have updated and replacing would not.
+ * created. The replacement keeps an existing file's read, write and execute bits, not its
+ * setuid, setgid or sticky bits, and is owned by the server process's user. A save refuses
+ * a target that is a symbolic link or has other hard links, which writing in place would
+ * have updated and replacing would not, and any other target that is not a regular file.
  * @public
  */
 export class FsStorageProvider implements IConditionalHttpStorageProvider {
@@ -320,9 +321,11 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
    * The contents go to a temporary file in the same directory, which then replaces the
    * target, so a write that fails part way leaves the previous contents intact rather
    * than a truncated file. The temporary file is created readable only by its owner and,
-   * when the target exists, takes the target's mode before it replaces it. A target that
-   * is a symbolic link or has other hard links is refused, because replacing it would
-   * not change the file those links share.
+   * when the target exists, takes the target's read, write and execute bits before it
+   * replaces it; setuid, setgid and sticky bits are not carried over, and the replacement
+   * is owned by the server process's user. A target that is a symbolic link or has other
+   * hard links is refused, because replacing it would not change the file those links
+   * share, and so is any other target that is not a regular file.
    */
   private async _writeFile(
     itemPath: string,
@@ -333,14 +336,19 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
     return (await this._replaceableMode(itemPath, absolutePath)).thenOnSuccess(async (mode) => {
       const directory = path.dirname(absolutePath);
       const tempPath = path.join(directory, `.${randomUUID()}${tempSuffix}`);
+      let created = false;
       try {
         await fsp.mkdir(directory, { recursive: true });
-        await fsp.writeFile(tempPath, contents, {
-          encoding: 'utf8',
-          mode: mode === undefined ? 0o666 : 0o600
-        });
-        if (mode !== undefined) {
-          await fsp.chmod(tempPath, mode);
+        // 'wx' never opens a file or link already at the temporary name.
+        const handle = await fsp.open(tempPath, 'wx', mode === undefined ? 0o666 : 0o600);
+        created = true;
+        try {
+          await handle.writeFile(contents, 'utf8');
+          if (mode !== undefined) {
+            await handle.chmod(mode);
+          }
+        } finally {
+          await handle.close();
         }
         await fsp.rename(tempPath, absolutePath);
         return succeedWithDetail<IStorageFileResponse, IStorageVersionConflict>({
@@ -350,7 +358,9 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
           version: toVersion(contents)
         });
       } catch (err: unknown) {
-        await fsp.rm(tempPath, { force: true }).catch(() => undefined);
+        if (created) {
+          await fsp.rm(tempPath, { force: true }).catch(() => undefined);
+        }
         return failWithDetail<IStorageFileResponse, IStorageVersionConflict>(
           `${itemPath}: ${_toMessage(err)}`
         );
@@ -360,9 +370,9 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
 
   /**
    * Finds whether a save may replace the item at a path.
-   * @returns The permission bits of an existing file, which the replacement keeps;
-   * `undefined` if there is no file to keep them from; or `Failure` if the item is a
-   * symbolic link or a file with other hard links.
+   * @returns The read, write and execute bits of an existing file, which the replacement
+   * keeps; `undefined` if there is no file to keep them from; or `Failure` if the item is a
+   * symbolic link, anything else that is not a regular file, or a file with other hard links.
    */
   private async _replaceableMode(
     itemPath: string,
@@ -375,10 +385,13 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
           `${itemPath}: is a symbolic link, which a save would replace rather than follow`
         );
       }
-      if (stats.isFile() && stats.nlink > 1) {
+      if (!stats.isFile()) {
+        return failWithDetail(`${itemPath}: is not a regular file`);
+      }
+      if (stats.nlink > 1) {
         return failWithDetail(`${itemPath}: has other hard links, which a save would not update`);
       }
-      return succeedWithDetail(stats.isFile() ? stats.mode % 0o10000 : undefined);
+      return succeedWithDetail(stats.mode % 0o1000);
     } catch (err: unknown) {
       return _isNotFound(err)
         ? succeedWithDetail(undefined)

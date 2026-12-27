@@ -22,6 +22,7 @@
 
 import '@fgv/ts-utils-jest';
 import * as fs from 'fs';
+import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -141,7 +142,7 @@ describe('conditional writes', () => {
       (await provider.createDirectory('/dir')).orThrow();
       expect(await provider.saveFileIfVersion('/dir', 'x', null)).toFailWithDetail(/EISDIR/, undefined);
       expect(await provider.deleteFileIfVersion('/dir', 'x')).toFailWithDetail(/EISDIR/, undefined);
-      expect(await provider.saveFile('/dir', 'x')).toFailWith(/EISDIR/);
+      expect(await provider.saveFile('/dir', 'x')).toFailWith(/\/dir: is not a regular file/);
       expect(await provider.getFile('/dir')).toFailWith(/not a file/);
       expect(await provider.deleteFile('/dir')).toFailWith(/not a file/);
     });
@@ -156,8 +157,20 @@ describe('conditional writes', () => {
     });
 
     test('removes the temporary file when the write fails', async () => {
+      await save('/a.txt', 'one');
+      const rename = jest.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('rename failed'));
+      try {
+        expect(await provider.saveFile('/a.txt', 'two')).toFailWith(/a\.txt: rename failed/);
+      } finally {
+        rename.mockRestore();
+      }
+      expect(fs.readdirSync(rootPath)).toEqual(['a.txt']);
+      expect(fs.readFileSync(path.join(rootPath, 'a.txt'), 'utf8')).toBe('one');
+    });
+
+    test('refuses to replace a directory', async () => {
       (await provider.createDirectory('/dir')).orThrow();
-      expect(await provider.saveFile('/dir', 'x')).toFailWith(/EISDIR|EEXIST|ENOTEMPTY/);
+      expect(await provider.saveFile('/dir', 'x')).toFailWith(/\/dir: is not a regular file/);
       expect(fs.readdirSync(rootPath)).toEqual(['dir']);
       expect(fs.statSync(path.join(rootPath, 'dir')).isDirectory()).toBe(true);
     });
@@ -257,6 +270,24 @@ describe('conditional writes', () => {
       });
       expect(put.status).toBe(400);
       expect(fs.readFileSync(path.join(rootPath, 'target.txt'), 'utf8')).toBe('target');
+    });
+
+    posixOnly('refuses to replace a socket', async () => {
+      const server = net.createServer();
+      await new Promise<void>((resolve) => server.listen(path.join(rootPath, 'socket'), resolve));
+      try {
+        expect(await provider.saveFile('/socket', 'x')).toFailWith(/\/socket: is not a regular file/);
+        expect(fs.lstatSync(path.join(rootPath, 'socket')).isSocket()).toBe(true);
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
+    posixOnly('does not carry setuid, setgid or sticky bits to the replacement', async () => {
+      await save('/run.sh', 'one');
+      fs.chmodSync(path.join(rootPath, 'run.sh'), 0o6750);
+      await save('/run.sh', 'two');
+      expect(fs.statSync(path.join(rootPath, 'run.sh')).mode % 0o10000).toBe(0o750);
     });
 
     test('refuses to replace a file with other hard links', async () => {
