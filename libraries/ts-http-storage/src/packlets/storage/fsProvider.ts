@@ -75,12 +75,23 @@ const fileLock: KeyedLock = new KeyedLock();
 const tempSuffix: string = '.fgv-storage-tmp';
 
 /**
- * Tests whether a name is reserved for a save's temporary files. Trailing dots and spaces
- * are ignored, because Windows strips them, so that `x.fgv-storage-tmp.` names the same
- * file as `x.fgv-storage-tmp` there. Such names are reserved on every platform.
+ * Tests whether a name is reserved for a save's temporary files. Anything from the first
+ * `:` on is ignored, because Windows reads it as an alternate data stream of the same file,
+ * and so are trailing dots and spaces, which Windows strips: `x.fgv-storage-tmp.` and
+ * `x.fgv-storage-tmp::$DATA` name the same file as `x.fgv-storage-tmp` there. Such names
+ * are reserved on every platform.
+ *
+ * The trim is a loop rather than a regular expression so that its cost stays linear in
+ * the length of a name taken from a request.
  */
 function isReservedName(name: string): boolean {
-  return name.replace(/[. ]+$/, '').endsWith(tempSuffix);
+  const colon = name.indexOf(':');
+  const stream = colon < 0 ? name : name.slice(0, colon);
+  let end = stream.length;
+  while (end > 0 && (stream[end - 1] === '.' || stream[end - 1] === ' ')) {
+    end--;
+  }
+  return stream.slice(0, end).endsWith(tempSuffix);
 }
 
 function toVersion(contents: string | Buffer): StorageFileVersion {

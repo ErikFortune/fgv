@@ -190,7 +190,9 @@ describe('conditional writes', () => {
       '/x.fgv-storage-tmp/',
       '/d.fgv-storage-tmp/f.json',
       '/a.json.1234.fgv-storage-tmp.',
-      '/d.fgv-storage-tmp. /f.json'
+      '/d.fgv-storage-tmp. /f.json',
+      '/a.json.1234.fgv-storage-tmp::$DATA',
+      '/a.json.1234.fgv-storage-tmp. :s'
     ])('refuses a reserved name anywhere in the path: %s', async (reserved) => {
       expect(await provider.saveFile(reserved, 'x')).toFailWith(/reserved for temporary files/);
       expect(await provider.saveFileIfVersion(reserved, 'x', null)).toFailWith(/reserved/);
@@ -219,6 +221,12 @@ describe('conditional writes', () => {
       expect(await provider.getChildren('/')).toSucceedAndSatisfy((children) => {
         expect(children.map((child) => child.path)).toEqual(['/a.fgv-storage-tmp.json']);
       });
+    });
+
+    test('checks a long run of dots and spaces in linear time', async () => {
+      // Quadratic trimming would take tens of seconds on this name and hit the test timeout.
+      const name = `/${'. '.repeat(200000)}x`;
+      expect(await provider.getFile(name)).toFailWith(/not found|ENAMETOOLONG/i);
     });
 
     test('leaves a name that ends like a temporary file out of listings, trailing dots aside', async () => {

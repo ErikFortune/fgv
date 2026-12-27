@@ -346,6 +346,16 @@ describe('HttpTreeAccessors with a versioned server', () => {
       expect(tree.getItem('/')).toFail();
     });
 
+    test('never syncs the entry that builds the empty prefix directory', async () => {
+      server.files.clear();
+      const tree = await server.open({ prefix: '/app' });
+      expect(tree.getDirtyPaths()).toEqual([]);
+      expect(tree.isDirty()).toBe(false);
+      expect(tree.getChildren('/app')).toSucceedWith([]);
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(server.writes).toEqual([]);
+    });
+
     test('has the prefix directory in a read-only tree with no files', async () => {
       server.files.clear();
       const tree = await server.open({ prefix: '/app', mutable: false });
