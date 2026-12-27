@@ -24,6 +24,7 @@ import {
   captureResult,
   type Converter,
   Converters,
+  type DetailedFailure,
   DetailedResult,
   fail,
   failWithDetail,
@@ -406,7 +407,7 @@ export class HttpTreeAccessors<TCT extends string = string>
       // The file may be on the server at a version this tree never saw. Sending the
       // same save again is harmless, and its response has the version to delete.
       const confirmed = await this._putFile(path, unconfirmed);
-      if (confirmed.isFailure() && !HttpTreeAccessors._isRefusal(confirmed.detail)) {
+      if (confirmed.isFailure() && !HttpTreeAccessors._isRefusal(confirmed)) {
         return fail(confirmed.message);
       }
       if (this._conflicts.has(this.resolveAbsolutePath(path))) {
@@ -460,8 +461,10 @@ export class HttpTreeAccessors<TCT extends string = string>
     if (unconfirmed !== undefined && unconfirmed !== contents) {
       // If the server did store the earlier save, its version is not the one this tree
       // knows, and saving now would look like a conflict with someone else's change.
-      // Whether this works or not, the save below decides the outcome.
-      await this._putFile(path, unconfirmed);
+      const confirmed = await this._putFile(path, unconfirmed);
+      if (confirmed.isFailure() && !HttpTreeAccessors._isRefusal(confirmed)) {
+        return fail(`sync ${path}: ${confirmed.message}`);
+      }
       if (this._conflicts.has(this.resolveAbsolutePath(path))) {
         return succeed(false);
       }
@@ -761,10 +764,13 @@ export class HttpTreeAccessors<TCT extends string = string>
     return failWithDetail('retry loop exited unexpectedly');
   }
 
-  /** Tests whether the server answered that it will not do what was asked. */
-  private static _isRefusal(failure: IRequestFailure | undefined): boolean {
-    const { status = 0 } = { ...failure };
-    return status >= 400 && status < 500;
+  /**
+   * Tests whether the server rejected the contents of a save, so it cannot have stored
+   * them. Other failures, such as an expired session, leave that open.
+   */
+  private static _isRefusal(failure: DetailedFailure<unknown, IRequestFailure>): boolean {
+    const { status = 0 } = { ...failure.detail };
+    return [400, 413, 422].includes(status) && !HttpTreeAccessors._isTransient(failure.message, status);
   }
 
   /**

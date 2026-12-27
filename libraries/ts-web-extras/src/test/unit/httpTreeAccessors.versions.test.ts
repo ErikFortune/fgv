@@ -610,14 +610,42 @@ describe('HttpTreeAccessors with a versioned server', () => {
       expect(server.contentsOf('/a.json')).toBe('theirs');
     });
 
-    test('a later delete is kept until the server can be reached', async () => {
+    test('a later save is not a conflict after a second failure', async () => {
+      tree.saveFileContents('/a.json', 'a1').orThrow();
+      loseResponse('/a.json');
+      expect(await tree.syncToDisk()).toFailWith(/504/);
+      tree.saveFileContents('/a.json', 'a2').orThrow();
+      server.intercept = (method) =>
+        method === 'PUT' ? textResponse('still down', { status: 504 }) : undefined;
+      expect(await tree.syncToDisk()).toFailWith(/sync \/a\.json.*504/);
+      server.stopIntercepting();
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(server.contentsOf('/a.json')).toBe('a2');
+    });
+
+    test('a later save goes ahead when the server refuses the earlier contents', async () => {
+      server.intercept = (method) =>
+        method === 'PUT' ? textResponse('bad contents', { status: 400 }) : undefined;
+      tree.saveFileContents('/a.json', 'bad').orThrow();
+      expect(await tree.syncToDisk()).toFailWith(/400/);
+      tree.saveFileContents('/a.json', 'good').orThrow();
+      let refusals = 0;
+      server.intercept = (method) =>
+        method === 'PUT' && refusals++ === 0 ? textResponse('bad contents', { status: 400 }) : undefined;
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(server.contentsOf('/a.json')).toBe('good');
+    });
+
+    test.each<[number, string]>([
+      [504, 'still down'],
+      [401, 'session expired']
+    ])('a later delete is kept while the server answers %d', async (status, text) => {
       tree.saveFileContents('/new.json', 'n').orThrow();
       loseResponse('/new.json');
       expect(await tree.syncToDisk()).toFailWith(/504/);
       tree.deleteFile('/new.json').orThrow();
-      server.intercept = (method) =>
-        method === 'PUT' ? textResponse('still down', { status: 504 }) : undefined;
-      expect(await tree.syncToDisk()).toFailWith(/delete \/new\.json.*504/);
+      server.intercept = (method) => (method === 'PUT' ? textResponse(text, { status }) : undefined);
+      expect(await tree.syncToDisk()).toFailWith(new RegExp(`delete /new.json.*${status}`));
       expect(tree.getDirtyPaths()).toEqual(['/new.json']);
       server.stopIntercepting();
       expect(await tree.syncToDisk()).toSucceed();
