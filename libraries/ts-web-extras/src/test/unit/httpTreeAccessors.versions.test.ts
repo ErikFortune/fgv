@@ -22,6 +22,7 @@
 
 import '@fgv/ts-utils-jest';
 import { Logging } from '@fgv/ts-utils';
+import { FileTree } from '@fgv/ts-json-base';
 import { HttpTreeAccessors } from '../../packlets/file-tree';
 
 // The jsdom environment has no `Response`.
@@ -300,6 +301,65 @@ describe('HttpTreeAccessors with a versioned server', () => {
       expect(tree.saveFileContents('/a.json', 'x')).toFailWith(/\/a\.json: not under \/app/);
       expect(tree.deleteFile('/a.json')).toFailWith(/\/a\.json: not under \/app/);
       expect(tree.isDirty()).toBe(false);
+    });
+
+    test('has the prefix directory, and nothing outside it, when the server has no files', async () => {
+      server.files.clear();
+      const tree = await server.open({ prefix: '/app' });
+      expect(tree.getItem('/app')).toSucceedAndSatisfy((item) => expect(item.type).toBe('directory'));
+      expect(tree.getChildren('/app')).toSucceedWith([]);
+      expect(tree.getItem('/')).toFailWith(/\/: not found/);
+      expect(tree.getChildren('/')).toFailWith(/\/: not found/);
+      expect(tree.getItem('/app/nope.json')).toFailWith(/not found/);
+      expect(tree.getChildren('/app/nope')).toFailWith(/not found/);
+      expect(tree.getAtomicWriteCapabilities('/app')).toSucceedAndSatisfy((capabilities) =>
+        expect(capabilities.atomicReplace).toBe(true)
+      );
+      expect(tree.getAtomicWriteCapabilities('/')).toFailWith(/\/: not found/);
+      expect(tree.getAtomicWriteCapabilities('/app/nope')).toFailWith(/not found/);
+
+      const root = FileTree.FileTree.create(tree).orThrow().getDirectory('').orThrow();
+      if (!FileTree.isMutableDirectoryItem(root)) {
+        throw new Error('expected a mutable directory');
+      }
+      expect(root.absolutePath).toBe('/app');
+      expect(root.createChildFile('x.json', 'x')).toSucceed();
+      expect(tree.getChildren('/app')).toSucceedAndSatisfy((children) =>
+        expect(children.map((child) => child.absolutePath)).toEqual(['/app/x.json'])
+      );
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(server.writes).toEqual(['PUT /x.json null']);
+      expect(tree.getItem('/')).toFail();
+    });
+
+    test('has the prefix directory in a read-only tree with no files', async () => {
+      server.files.clear();
+      const tree = await server.open({ prefix: '/app', mutable: false });
+      expect(tree.getChildren('/app')).toSucceedWith([]);
+      expect(tree.getAtomicWriteCapabilities('/app')).toSucceedAndSatisfy((capabilities) =>
+        expect(capabilities.atomicReplace).toBe(false)
+      );
+    });
+
+    test('says a file outside the prefix is not mutable', async () => {
+      const tree = await server.open({ prefix: '/app' });
+      expect(tree.fileIsMutable('/a.json')).toFailWithDetail(/not under \/app/, 'path-excluded');
+      expect(tree.fileIsMutable('a.json')).toSucceedWithDetail(true, 'persistent');
+      expect(tree.writeFileAtomically('/a.json', 'x', { guarantee: 'session' })).toFail();
+    });
+
+    test('normalizes the prefix', async () => {
+      const tree = await server.open({ prefix: '//app//data/' });
+      expect(tree.getFileContents('/app/data/a.json')).toSucceedWith('a');
+      tree.saveFileContents('a.json', 'a1').orThrow();
+      expect(await tree.syncToDisk()).toSucceed();
+      expect(server.writes).toEqual(['PUT /a.json v1']);
+    });
+
+    test.each(['/app/../x', '/./app'])('refuses a prefix with a relative segment: %s', async (prefix) => {
+      expect(
+        await HttpTreeAccessors.fromHttp({ baseUrl: 'http://localhost', fetchImpl: server.fetchImpl, prefix })
+      ).toFailWith(/must not contain/);
     });
 
     test('must be an absolute path', async () => {

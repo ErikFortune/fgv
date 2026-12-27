@@ -26,6 +26,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as vm from 'vm';
 
+import { FileTree } from '@fgv/ts-json-base';
 import { createStorageRoutes, FsStorageProviderFactory } from '@fgv/ts-http-storage';
 import { HttpTreeAccessors } from '../../packlets/file-tree';
 
@@ -129,6 +130,19 @@ describe('HttpTreeAccessors with the ts-http-storage routes', () => {
     expect(reloaded.getFileContents('c.json')).toSucceedWith('absolute');
     expect(reloaded.getItem('/app/b.json')).toFail();
     expect(reloaded.getItem('/app/app/a.json')).toFail();
+  });
+
+  test('with a prefix and no files yet, a file created in the prefix directory is stored', async () => {
+    const tree = await open('/app');
+    expect(tree.getChildren('/app')).toSucceedWith([]);
+    const root = FileTree.FileTree.create(tree).orThrow().getDirectory('').orThrow();
+      if (!FileTree.isMutableDirectoryItem(root)) {
+        throw new Error('expected a mutable directory');
+      }
+    expect(root.createChildFile('first.json', 'hello')).toSucceed();
+    expect(await tree.syncToDisk()).toSucceed();
+    expect(stored('first.json')).toBe('hello');
+    expect((await open('/app')).getFileContents('/app/first.json')).toSucceedWith('hello');
   });
 
   test('a stale save is refused as a conflict and the newer file is kept', async () => {

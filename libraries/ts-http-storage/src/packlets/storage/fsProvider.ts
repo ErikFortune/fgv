@@ -89,7 +89,8 @@ function toVersion(contents: string | Buffer): StorageFileVersion {
  * A save writes a temporary file next to the target and renames it over the target, so
  * a failed write leaves the previous contents. If the process stops between the two
  * steps, the temporary file (named `.<name>.<uuid>.fgv-storage-tmp`) is left behind.
- * Listings leave such files out, and names with that ending cannot be saved or deleted.
+ * Listings leave such files out, and a path with a segment of that ending cannot be read,
+ * saved, deleted or created.
  * @public
  */
 export class FsStorageProvider implements IConditionalHttpStorageProvider {
@@ -100,7 +101,7 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
   }
 
   public async getItem(itemPath: string): Promise<Result<IStorageTreeItem>> {
-    const resolved = this._resolveAbsolutePath(itemPath);
+    const resolved = this._resolveReadablePath(itemPath);
     if (resolved.isFailure()) {
       return fail(resolved.message);
     }
@@ -113,7 +114,7 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
   }
 
   public async getChildren(itemPath: string): Promise<Result<ReadonlyArray<IStorageTreeItem>>> {
-    const resolved = this._resolveAbsolutePath(itemPath);
+    const resolved = this._resolveReadablePath(itemPath);
     if (resolved.isFailure()) {
       return fail(resolved.message);
     }
@@ -129,7 +130,7 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
     itemPath: string,
     encoding?: StorageContentEncoding
   ): Promise<Result<IStorageFileResponse>> {
-    const resolved = this._resolveAbsolutePath(itemPath);
+    const resolved = this._resolveReadablePath(itemPath);
     if (resolved.isFailure()) {
       return fail(resolved.message);
     }
@@ -242,7 +243,7 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
   }
 
   public async createDirectory(itemPath: string): Promise<Result<IStorageTreeItem>> {
-    const resolved = this._resolveAbsolutePath(itemPath);
+    const resolved = this._resolveWritablePath(itemPath);
     if (resolved.isFailure()) {
       return fail(resolved.message);
     }
@@ -321,14 +322,33 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
   }
 
   /**
-   * Resolves the path of a file to save or delete. Names that end like a save's temporary
-   * file are refused, because listings leave them out.
+   * Resolves the path of an item to save, delete or create. A path with any segment that
+   * ends like a save's temporary file is refused, because listings leave such items out.
    */
   private _resolveWritablePath(requestPath: string): Result<string> {
-    if (requestPath.endsWith(tempSuffix)) {
-      return fail(`${requestPath}: names ending in ${tempSuffix} are reserved for temporary files`);
-    }
-    return this._resolveAbsolutePath(requestPath);
+    return this._resolveAbsolutePath(requestPath).onSuccess((resolved) =>
+      this._isReserved(resolved)
+        ? fail(`${requestPath}: names ending in ${tempSuffix} are reserved for temporary files`)
+        : succeed(resolved)
+    );
+  }
+
+  /**
+   * Resolves the path of an item to read. An item reserved for temporary files is not
+   * found, as it is not listed.
+   */
+  private _resolveReadablePath(requestPath: string): Result<string> {
+    return this._resolveAbsolutePath(requestPath).onSuccess((resolved) =>
+      this._isReserved(resolved) ? fail(`${requestPath}: not found`) : succeed(resolved)
+    );
+  }
+
+  /** Tests whether any segment of a resolved path, below the root, names a temporary file. */
+  private _isReserved(resolved: string): boolean {
+    return path
+      .relative(this._rootPath, resolved)
+      .split(path.sep)
+      .some((segment) => segment.endsWith(tempSuffix));
   }
 
   private _resolveAbsolutePath(requestPath: string): Result<string> {

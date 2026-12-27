@@ -290,8 +290,11 @@ export class HttpTreeAccessors<TCT extends string = string> extends FileTree.InM
     deleteFile(path: string): Result<boolean>;
     fileIsMutable(path: string): DetailedResult<boolean, FileTree.SaveDetail>;
     static fromHttp<TCT extends string = string>(params: IHttpTreeParams<TCT>): Promise<Result<HttpTreeAccessors<TCT>>>;
+    getAtomicWriteCapabilities(directory: string): Result<FileTree.IAtomicWriteCapabilities>;
+    getChildren(path: string): Result<ReadonlyArray<FileTree.FileTreeItem<TCT>>>;
     getConflicts(): ReadonlyArray<IHttpTreeConflict>;
     getDirtyPaths(): string[];
+    getItem(itemPath: string): Result<FileTree.FileTreeItem<TCT>>;
     isDirty(): boolean;
     overwriteConflict(path: string): Promise<Result<string>>;
     resolveAbsolutePath(...paths: string[]): string;

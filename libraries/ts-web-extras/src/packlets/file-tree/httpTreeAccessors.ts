@@ -251,7 +251,9 @@ export interface IHttpTreeParams<TCT extends string = string> extends FileTree.I
  *
  * **Paths.** With a `prefix`, a file the server holds at `/data.json` is at
  * `<prefix>/data.json` in this tree. Every method takes and reports tree paths, a relative
- * path is relative to the prefix, and only paths under the prefix can be saved or deleted.
+ * path is relative to the prefix, and only the prefix directory and what is under it are in
+ * the tree: the prefix directory exists even when the server has no files, and nothing
+ * outside it can be read, saved or deleted.
  * @public
  */
 export class HttpTreeAccessors<TCT extends string = string>
@@ -317,6 +319,56 @@ export class HttpTreeAccessors<TCT extends string = string>
     } catch (err) {
       this._logger.error(`Auto-sync threw for ${path}: ${String(err)}`);
     }
+  }
+
+  /**
+   * Gets an item in the tree. With a `prefix`, only the prefix directory and what is
+   * under it are in the tree, and the prefix directory exists even when the server has
+   * no files.
+   * @param itemPath - Absolute path of the item.
+   * @returns The item, or `Failure` if it is not in the tree.
+   */
+  public getItem(itemPath: string): Result<FileTree.FileTreeItem<TCT>> {
+    if (!this._isInTree(itemPath)) {
+      return fail(`${itemPath}: not found`);
+    }
+    return super
+      .getItem(itemPath)
+      .onFailure((message) =>
+        itemPath === this._prefix ? FileTree.DirectoryItem.create<TCT>(itemPath, this) : fail(message)
+      );
+  }
+
+  /**
+   * Gets the children of a directory in the tree. With a `prefix`, only the prefix
+   * directory and what is under it are in the tree.
+   * @param path - Absolute path of the directory.
+   * @returns The children, or `Failure` if the directory is not in the tree.
+   */
+  public getChildren(path: string): Result<ReadonlyArray<FileTree.FileTreeItem<TCT>>> {
+    if (!this._isInTree(path)) {
+      return fail(`${path}: not found`);
+    }
+    return super.getChildren(path).onFailure((message) => (path === this._prefix ? succeed([]) : fail(message)));
+  }
+
+  /**
+   * Reports what an atomic write can guarantee in a directory of the tree. With a
+   * `prefix`, only the prefix directory and what is under it are in the tree.
+   * @param directory - Path of the directory.
+   * @returns The capabilities, or `Failure` if the directory is not in the tree.
+   */
+  public getAtomicWriteCapabilities(directory: string): Result<FileTree.IAtomicWriteCapabilities> {
+    const absolutePath = this.resolveAbsolutePath(directory);
+    if (!this._isInTree(absolutePath)) {
+      return fail(`${absolutePath}: not found`);
+    }
+    // An empty prefix directory has no entry of its own; every directory answers alike.
+    return super
+      .getAtomicWriteCapabilities(absolutePath)
+      .onFailure((message) =>
+        absolutePath === this._prefix ? super.getAtomicWriteCapabilities('/') : fail(message)
+      );
   }
 
   /**
@@ -619,6 +671,11 @@ export class HttpTreeAccessors<TCT extends string = string>
     return failWithDetail(result.message, result.detail);
   }
 
+  /** Tests whether a path is the prefix directory or under it, and so is in this tree. */
+  private _isInTree(treePath: string): boolean {
+    return this._prefix === '' || treePath === this._prefix || treePath.startsWith(`${this._prefix}/`);
+  }
+
   /** Tests whether a tree path is under the prefix, and so has a place on the server. */
   private _isOnServer(treePath: string): boolean {
     return this._prefix === '' || treePath.startsWith(`${this._prefix}/`);
@@ -796,10 +853,8 @@ export class HttpTreeAccessors<TCT extends string = string>
    * @returns A result indicating success or failure.
    */
   public saveFileContents(path: string, contents: string): Result<string> {
+    // Refused outside the prefix, by `fileIsMutable`.
     const absolutePath = this.resolveAbsolutePath(path);
-    if (!this._isOnServer(absolutePath)) {
-      return fail(this._outsidePrefixMessage(absolutePath));
-    }
     const result = super.saveFileContents(absolutePath, contents);
     if (result.isFailure()) {
       return result;
@@ -821,6 +876,10 @@ export class HttpTreeAccessors<TCT extends string = string>
    * @returns A detailed result indicating if the file is mutable and the reason.
    */
   public fileIsMutable(path: string): DetailedResult<boolean, FileTree.SaveDetail> {
+    const absolutePath = this.resolveAbsolutePath(path);
+    if (!this._isOnServer(absolutePath)) {
+      return failWithDetail(this._outsidePrefixMessage(absolutePath), 'path-excluded');
+    }
     const result = super.fileIsMutable(path);
     if (result.isSuccess() && result.value === true) {
       return succeedWithDetail(true, 'persistent');
@@ -965,10 +1024,17 @@ export class HttpTreeAccessors<TCT extends string = string>
    * Normalizes the `prefix` parameter to the tree path of the server's root directory.
    */
   private static _normalizePrefix(prefix: string | undefined): Result<string> {
-    if (prefix !== undefined && !prefix.startsWith('/')) {
+    if (prefix === undefined) {
+      return succeed('');
+    }
+    const segments = prefix.split('/').filter((segment) => segment.length > 0);
+    if (!prefix.startsWith('/')) {
       return fail(`${prefix}: prefix must be an absolute path`);
     }
-    return succeed((prefix ?? '').replace(/\/+$/, ''));
+    if (segments.some((segment) => segment === '.' || segment === '..')) {
+      return fail(`${prefix}: prefix must not contain '.' or '..'`);
+    }
+    return succeed(segments.map((segment) => `/${segment}`).join(''));
   }
 
   /**
