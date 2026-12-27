@@ -636,16 +636,16 @@ describe('HttpTreeAccessors with a versioned server', () => {
       expect(server.contentsOf('/a.json')).toBe('good');
     });
 
-    test.each<[number, string]>([
-      [504, 'still down'],
-      [401, 'session expired']
-    ])('a later delete is kept while the server answers %d', async (status, text) => {
+    test.each<[number, RegExp]>([
+      [504, /delete \/new\.json.*504/],
+      [401, /delete \/new\.json.*401/]
+    ])('a later delete is kept while the server answers %d', async (status, expected) => {
       tree.saveFileContents('/new.json', 'n').orThrow();
       loseResponse('/new.json');
       expect(await tree.syncToDisk()).toFailWith(/504/);
       tree.deleteFile('/new.json').orThrow();
-      server.intercept = (method) => (method === 'PUT' ? textResponse(text, { status }) : undefined);
-      expect(await tree.syncToDisk()).toFailWith(new RegExp(`delete /new.json.*${status}`));
+      server.intercept = (method) => (method === 'PUT' ? textResponse('not now', { status }) : undefined);
+      expect(await tree.syncToDisk()).toFailWith(expected);
       expect(tree.getDirtyPaths()).toEqual(['/new.json']);
       server.stopIntercepting();
       expect(await tree.syncToDisk()).toSucceed();
