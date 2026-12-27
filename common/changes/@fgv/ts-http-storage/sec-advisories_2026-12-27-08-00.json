@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@fgv/ts-http-storage",
+      "comment": "Raise the hono dependency floor to ~4.13.28 for GHSA-fchq-xxfc-3c5m (AWS Lambda adapter).",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@fgv/ts-http-storage"
+}
