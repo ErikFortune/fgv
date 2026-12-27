@@ -20,13 +20,12 @@
  * SOFTWARE.
  */
 
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 
 import {
-  captureAsyncResult,
   captureResult,
   type DetailedResult,
   fail,
@@ -68,6 +67,12 @@ function toItemType(stats: fs.Stats): StorageItemType {
  * in the process because {@link FsStorageProviderFactory} creates one per request.
  */
 const fileLock: KeyedLock = new KeyedLock();
+
+/**
+ * Ends the name of the temporary file a save writes before it replaces the target.
+ * Directory listings leave such files out.
+ */
+const tempSuffix: string = '.fgv-storage-tmp';
 
 function toVersion(contents: string | Buffer): StorageFileVersion {
   return createHash('sha256').update(contents).digest('hex');
@@ -181,19 +186,17 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
     if (resolved.isFailure()) {
       return failWithDetail(resolved.message);
     }
-    return fileLock.run(resolved.value, async () => {
-      const current = await this._readVersion(itemPath, resolved.value);
-      if (current.isFailure()) {
-        return failWithDetail(current.message);
-      }
-      // Contents that are already stored are not a conflict: this is what a client
-      // sends when it retries a save whose response it never received.
-      if (current.value !== ifVersion && current.value !== toVersion(contents)) {
-        return _conflict(itemPath, current.value);
-      }
-      const written = await this._writeFile(itemPath, resolved.value, contents, contentType);
-      return written.isSuccess() ? succeedWithDetail(written.value) : failWithDetail(written.message);
-    });
+    return fileLock.run(resolved.value, async () =>
+      (await this._readVersion(itemPath, resolved.value))
+        .onSuccess((current) =>
+          // Contents that are already stored are not a conflict: this is what a client
+          // sends when it retries a save whose response it never received.
+          current !== ifVersion && current !== toVersion(contents)
+            ? _conflict<StorageFileVersion | null>(itemPath, current)
+            : succeedWithDetail(current)
+        )
+        .thenOnSuccess(() => this._writeFile(itemPath, resolved.value, contents, contentType))
+    );
   }
 
   public async deleteFile(itemPath: string): Promise<Result<boolean>> {
@@ -223,22 +226,14 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
     if (resolved.isFailure()) {
       return failWithDetail(resolved.message);
     }
-    return fileLock.run(resolved.value, async () => {
-      const current = await this._readVersion(itemPath, resolved.value);
-      if (current.isFailure()) {
-        return failWithDetail(current.message);
-      }
-      if (current.value === null) {
-        return succeedWithDetail(false);
-      }
-      if (current.value !== ifVersion) {
-        return _conflict(itemPath, current.value);
-      }
-      const deleted = await captureAsyncResult(() => fsp.unlink(resolved.value));
-      return deleted.isSuccess()
-        ? succeedWithDetail(true)
-        : failWithDetail(`${itemPath}: ${deleted.message}`);
-    });
+    return fileLock.run(resolved.value, async () =>
+      (await this._readVersion(itemPath, resolved.value)).thenOnSuccess(async (current) => {
+        if (current === null) {
+          return succeedWithDetail<boolean, IStorageVersionConflict>(false);
+        }
+        return current === ifVersion ? this._unlink(itemPath, resolved.value) : _conflict(itemPath, current);
+      })
+    );
   }
 
   public async createDirectory(itemPath: string): Promise<Result<IStorageTreeItem>> {
@@ -265,34 +260,58 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
   private async _readVersion(
     itemPath: string,
     absolutePath: string
-  ): Promise<Result<StorageFileVersion | null>> {
+  ): Promise<DetailedResult<StorageFileVersion | null, IStorageVersionConflict>> {
     try {
-      return succeed(toVersion(await fsp.readFile(absolutePath)));
+      return succeedWithDetail(toVersion(await fsp.readFile(absolutePath)));
     } catch (err: unknown) {
-      return _isNotFound(err) ? succeed(null) : fail(`${itemPath}: ${_toMessage(err)}`);
+      return _isNotFound(err) ? succeedWithDetail(null) : failWithDetail(`${itemPath}: ${_toMessage(err)}`);
+    }
+  }
+
+  /**
+   * Deletes a file. The caller must hold the file's lock.
+   */
+  private async _unlink(
+    itemPath: string,
+    absolutePath: string
+  ): Promise<DetailedResult<boolean, IStorageVersionConflict>> {
+    try {
+      await fsp.unlink(absolutePath);
+      return succeedWithDetail(true);
+    } catch (err: unknown) {
+      return failWithDetail(`${itemPath}: ${_toMessage(err)}`);
     }
   }
 
   /**
    * Writes a file unconditionally. The caller must hold the file's lock.
+   *
+   * @remarks
+   * The contents go to a temporary file in the same directory, which then replaces the
+   * target, so a write that fails part way leaves the previous contents intact rather
+   * than a truncated file.
    */
   private async _writeFile(
     itemPath: string,
     absolutePath: string,
     contents: string,
     contentType?: string
-  ): Promise<Result<IStorageFileResponse>> {
+  ): Promise<DetailedResult<IStorageFileResponse, IStorageVersionConflict>> {
+    const directory = path.dirname(absolutePath);
+    const tempPath = path.join(directory, `.${path.basename(absolutePath)}.${randomUUID()}${tempSuffix}`);
     try {
-      await fsp.mkdir(path.dirname(absolutePath), { recursive: true });
-      await fsp.writeFile(absolutePath, contents, 'utf8');
-      return succeed({
+      await fsp.mkdir(directory, { recursive: true });
+      await fsp.writeFile(tempPath, contents, 'utf8');
+      await fsp.rename(tempPath, absolutePath);
+      return succeedWithDetail({
         path: normalizeRequestPath(itemPath),
         contents,
         contentType,
         version: toVersion(contents)
       });
     } catch (err: unknown) {
-      return fail(`${itemPath}: ${_toMessage(err)}`);
+      await fsp.rm(tempPath, { force: true }).catch(() => undefined);
+      return failWithDetail(`${itemPath}: ${_toMessage(err)}`);
     }
   }
 
@@ -322,7 +341,8 @@ function _mapEntries(
   parentPath: string
 ): Result<ReadonlyArray<IStorageTreeItem>> {
   const normalizedParent = normalizeRequestPath(parentPath);
-  const items: IStorageTreeItem[] = entries.map((entry) => {
+  const visible = entries.filter((entry) => !entry.name.endsWith(tempSuffix));
+  const items: IStorageTreeItem[] = visible.map((entry) => {
     const isDirectory = entry.isDirectory();
     const childPath = normalizedParent === '/' ? `/${entry.name}` : `${normalizedParent}/${entry.name}`;
     return {

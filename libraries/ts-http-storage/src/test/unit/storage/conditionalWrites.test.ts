@@ -147,6 +147,30 @@ describe('conditional writes', () => {
     });
   });
 
+  describe('writing a file', () => {
+    test('replaces the file without leaving a temporary file behind', async () => {
+      await save('/a.txt', 'one');
+      await save('/a.txt', 'two');
+      expect(fs.readFileSync(path.join(rootPath, 'a.txt'), 'utf8')).toBe('two');
+      expect(fs.readdirSync(rootPath)).toEqual(['a.txt']);
+    });
+
+    test('removes the temporary file when the write fails', async () => {
+      (await provider.createDirectory('/dir')).orThrow();
+      expect(await provider.saveFile('/dir', 'x')).toFailWith(/EISDIR|EEXIST|ENOTEMPTY/);
+      expect(fs.readdirSync(rootPath)).toEqual(['dir']);
+      expect(fs.statSync(path.join(rootPath, 'dir')).isDirectory()).toBe(true);
+    });
+
+    test('leaves a write that is in progress out of directory listings', async () => {
+      await save('/a.txt', 'one');
+      fs.writeFileSync(path.join(rootPath, '.a.txt.1234.fgv-storage-tmp'), 'partial');
+      expect(await provider.getChildren('/')).toSucceedAndSatisfy((children) => {
+        expect(children.map((child) => child.path)).toEqual(['/a.txt']);
+      });
+    });
+  });
+
   describe('createStorageRoutes', () => {
     let app: Hono;
 
