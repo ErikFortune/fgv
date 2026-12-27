@@ -50,7 +50,7 @@
   },
   "dependencies": {
     "@fgv/ts-utils": "workspace:*",
-    "hono": "~4.13.16"
+    "hono": "~4.13.28"
   },
   "devDependencies": {
     "@microsoft/api-documenter": "^7.30.20",
