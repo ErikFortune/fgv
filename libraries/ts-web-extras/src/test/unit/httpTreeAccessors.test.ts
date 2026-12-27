@@ -1002,7 +1002,12 @@ describe('HttpTreeAccessors', () => {
       accessors.saveFileContents('/new.json', 'again').orThrow();
 
       expect(await accessors.syncToDisk()).toSucceed();
-      expect(calls.slice(2).map((call) => call.init?.method ?? 'GET')).toEqual(['DELETE', 'GET', 'PUT', 'POST']);
+      expect(calls.slice(2).map((call) => call.init?.method ?? 'GET')).toEqual([
+        'DELETE',
+        'GET',
+        'PUT',
+        'POST'
+      ]);
       expect(calls[4].init?.body).toContain('again');
       expect(accessors.isDirty()).toBe(false);
     });

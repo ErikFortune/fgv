@@ -140,8 +140,14 @@ describe('conditional writes', () => {
 
     test('reports other failures without a conflict', async () => {
       (await provider.createDirectory('/dir')).orThrow();
-      expect(await provider.saveFileIfVersion('/dir', 'x', null)).toFailWithDetail(/EISDIR/, undefined);
-      expect(await provider.deleteFileIfVersion('/dir', 'x')).toFailWithDetail(/EISDIR/, undefined);
+      expect(await provider.saveFileIfVersion('/dir', 'x', null)).toFailWithDetail(
+        /\/dir: is not a regular file/,
+        undefined
+      );
+      expect(await provider.deleteFileIfVersion('/dir', 'x')).toFailWithDetail(
+        /\/dir: is not a regular file/,
+        undefined
+      );
       expect(await provider.saveFile('/dir', 'x')).toFailWith(/\/dir: is not a regular file/);
       expect(await provider.getFile('/dir')).toFailWith(/not a file/);
       expect(await provider.deleteFile('/dir')).toFailWith(/not a file/);
@@ -281,6 +287,69 @@ describe('conditional writes', () => {
       } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
+    });
+
+    posixOnly('does not open a target that is not a regular file before a conditional write', async () => {
+      const server = net.createServer();
+      await new Promise<void>((resolve) => server.listen(path.join(rootPath, 'socket'), resolve));
+      const readFile = jest.spyOn(fs.promises, 'readFile');
+      try {
+        expect(await provider.saveFileIfVersion('/socket', 'x', 'v')).toFailWithDetail(
+          /\/socket: is not a regular file/,
+          undefined
+        );
+        expect(await provider.deleteFileIfVersion('/socket', 'v')).toFailWithDetail(
+          /\/socket: is not a regular file/,
+          undefined
+        );
+        expect(readFile).not.toHaveBeenCalled();
+      } finally {
+        readFile.mockRestore();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
+    test('refuses a conditional delete of a symbolic link', async () => {
+      const version = await save('/target.txt', 'target');
+      try {
+        fs.symlinkSync(path.join(rootPath, 'target.txt'), path.join(rootPath, 'link.txt'));
+      } catch {
+        return; // the platform cannot create symbolic links here
+      }
+      expect(await provider.deleteFileIfVersion('/link.txt', version)).toFailWithDetail(
+        /link\.txt: is a symbolic link/,
+        undefined
+      );
+      expect(fs.lstatSync(path.join(rootPath, 'link.txt')).isSymbolicLink()).toBe(true);
+      expect(fs.readFileSync(path.join(rootPath, 'target.txt'), 'utf8')).toBe('target');
+    });
+
+    posixOnly('keeps the group of a file it replaces', async () => {
+      await save('/shared.txt', 'one');
+      const gid = process.getuid?.() === 0 ? 4321 : process.getgid!();
+      fs.chownSync(path.join(rootPath, 'shared.txt'), -1, gid);
+      await save('/shared.txt', 'two');
+      expect(fs.statSync(path.join(rootPath, 'shared.txt')).gid).toBe(gid);
+    });
+
+    posixOnly('leaves the file as it was when its group cannot be kept', async () => {
+      await save('/shared.txt', 'one');
+      const probe = await fs.promises.open(path.join(rootPath, 'shared.txt'), 'r');
+      const handlePrototype = Object.getPrototypeOf(probe) as {
+        chown: (uid: number, gid: number) => Promise<void>;
+      };
+      await probe.close();
+      const chown = jest
+        .spyOn(handlePrototype, 'chown')
+        .mockRejectedValueOnce(new Error('EPERM: operation not permitted, fchown'));
+      try {
+        expect(await provider.saveFile('/shared.txt', 'two')).toFailWith(/shared\.txt: EPERM.*fchown/);
+        expect(chown).toHaveBeenCalledWith(-1, fs.statSync(path.join(rootPath, 'shared.txt')).gid);
+      } finally {
+        chown.mockRestore();
+      }
+      expect(fs.readdirSync(rootPath)).toEqual(['shared.txt']);
+      expect(fs.readFileSync(path.join(rootPath, 'shared.txt'), 'utf8')).toBe('one');
     });
 
     posixOnly('does not carry setuid, setgid or sticky bits to the replacement', async () => {

@@ -95,6 +95,12 @@ function isReservedName(name: string): boolean {
   return stream.slice(0, end).toLowerCase().endsWith(tempSuffix);
 }
 
+/** What a replacement keeps from the file it replaces. */
+interface IExistingFile {
+  readonly mode: number;
+  readonly gid: number;
+}
+
 function toVersion(contents: string | Buffer): StorageFileVersion {
   return createHash('sha256').update(contents).digest('hex');
 }
@@ -112,10 +118,12 @@ function toVersion(contents: string | Buffer): StorageFileVersion {
  * steps, the temporary file (named `.<uuid>.fgv-storage-tmp`) is left behind.
  * Listings leave such files out, and a path with a segment of that ending, ignoring case,
  * trailing dots and spaces and anything from a `:` on, cannot be read, saved, deleted or
- * created. The replacement keeps an existing file's read, write and execute bits, not its
- * setuid, setgid or sticky bits, and is owned by the server process's user. A save refuses
- * a target that is a symbolic link or has other hard links, which writing in place would
- * have updated and replacing would not, and any other target that is not a regular file.
+ * created. The replacement keeps an existing file's read, write and execute bits and its
+ * group, but not its setuid, setgid or sticky bits, extended ACLs or extended attributes,
+ * and is owned by the server process's user. A save refuses a target that is a symbolic
+ * link or has other hard links, which writing in place would have updated and replacing
+ * would not, and any other target that is not a regular file. A conditional save or
+ * delete checks this before it reads the target, so it never opens anything else.
  * @public
  */
 export class FsStorageProvider implements IConditionalHttpStorageProvider {
@@ -217,16 +225,20 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
     if (resolved.isFailure()) {
       return failWithDetail(resolved.message);
     }
+    // The target is inspected before it is read, so that nothing but a regular file is
+    // ever opened: reading a FIFO would wait for a writer while holding the lock.
     return fileLock.run(resolved.value, async () =>
-      (await this._readVersion(itemPath, resolved.value))
-        .onSuccess((current) =>
-          // Contents that are already stored are not a conflict: this is what a client
-          // sends when it retries a save whose response it never received.
-          current !== ifVersion && current !== toVersion(contents)
-            ? _conflict<StorageFileVersion | null>(itemPath, current)
-            : succeedWithDetail(current)
-        )
-        .thenOnSuccess(() => this._writeFile(itemPath, resolved.value, contents, contentType))
+      (await this._inspectTarget(itemPath, resolved.value, 'save')).thenOnSuccess(async (target) =>
+        (await this._readVersionOf(itemPath, resolved.value, target))
+          .onSuccess((current) =>
+            // Contents that are already stored are not a conflict: this is what a client
+            // sends when it retries a save whose response it never received.
+            current !== ifVersion && current !== toVersion(contents)
+              ? _conflict<StorageFileVersion | null>(itemPath, current)
+              : succeedWithDetail(current)
+          )
+          .thenOnSuccess(() => this._replace(itemPath, resolved.value, contents, contentType, target))
+      )
     );
   }
 
@@ -258,12 +270,16 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
       return failWithDetail(resolved.message);
     }
     return fileLock.run(resolved.value, async () =>
-      (await this._readVersion(itemPath, resolved.value)).thenOnSuccess(async (current) => {
-        if (current === null) {
-          return succeedWithDetail<boolean, IStorageVersionConflict>(false);
-        }
-        return current === ifVersion ? this._unlink(itemPath, resolved.value) : _conflict(itemPath, current);
-      })
+      (await this._inspectTarget(itemPath, resolved.value, 'delete')).thenOnSuccess(async (target) =>
+        (await this._readVersionOf(itemPath, resolved.value, target)).thenOnSuccess(async (current) => {
+          if (current === null) {
+            return succeedWithDetail<boolean, IStorageVersionConflict>(false);
+          }
+          return current === ifVersion
+            ? this._unlink(itemPath, resolved.value)
+            : _conflict(itemPath, current);
+        })
+      )
     );
   }
 
@@ -300,6 +316,18 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
   }
 
   /**
+   * Reads the version of a target that `_inspectTarget` found, without opening anything
+   * when it found nothing. The caller must hold the file's lock.
+   */
+  private async _readVersionOf(
+    itemPath: string,
+    absolutePath: string,
+    target: IExistingFile | undefined
+  ): Promise<DetailedResult<StorageFileVersion | null, IStorageVersionConflict>> {
+    return target === undefined ? succeedWithDetail(null) : this._readVersion(itemPath, absolutePath);
+  }
+
+  /**
    * Deletes a file. The caller must hold the file's lock.
    */
   private async _unlink(
@@ -316,16 +344,6 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
 
   /**
    * Writes a file unconditionally. The caller must hold the file's lock.
-   *
-   * @remarks
-   * The contents go to a temporary file in the same directory, which then replaces the
-   * target, so a write that fails part way leaves the previous contents intact rather
-   * than a truncated file. The temporary file is created readable only by its owner and,
-   * when the target exists, takes the target's read, write and execute bits before it
-   * replaces it; setuid, setgid and sticky bits are not carried over, and the replacement
-   * is owned by the server process's user. A target that is a symbolic link or has other
-   * hard links is refused, because replacing it would not change the file those links
-   * share, and so is any other target that is not a regular file.
    */
   private async _writeFile(
     itemPath: string,
@@ -333,65 +351,90 @@ export class FsStorageProvider implements IConditionalHttpStorageProvider {
     contents: string,
     contentType?: string
   ): Promise<DetailedResult<IStorageFileResponse, IStorageVersionConflict>> {
-    return (await this._replaceableMode(itemPath, absolutePath)).thenOnSuccess(async (mode) => {
-      const directory = path.dirname(absolutePath);
-      const tempPath = path.join(directory, `.${randomUUID()}${tempSuffix}`);
-      let created = false;
-      try {
-        await fsp.mkdir(directory, { recursive: true });
-        // 'wx' never opens a file or link already at the temporary name.
-        const handle = await fsp.open(tempPath, 'wx', mode === undefined ? 0o666 : 0o600);
-        created = true;
-        try {
-          await handle.writeFile(contents, 'utf8');
-          if (mode !== undefined) {
-            await handle.chmod(mode);
-          }
-        } finally {
-          await handle.close();
-        }
-        await fsp.rename(tempPath, absolutePath);
-        return succeedWithDetail<IStorageFileResponse, IStorageVersionConflict>({
-          path: normalizeRequestPath(itemPath),
-          contents,
-          contentType,
-          version: toVersion(contents)
-        });
-      } catch (err: unknown) {
-        if (created) {
-          await fsp.rm(tempPath, { force: true }).catch(() => undefined);
-        }
-        return failWithDetail<IStorageFileResponse, IStorageVersionConflict>(
-          `${itemPath}: ${_toMessage(err)}`
-        );
-      }
-    });
+    return (await this._inspectTarget(itemPath, absolutePath, 'save')).thenOnSuccess((target) =>
+      this._replace(itemPath, absolutePath, contents, contentType, target)
+    );
   }
 
   /**
-   * Finds whether a save may replace the item at a path.
-   * @returns The read, write and execute bits of an existing file, which the replacement
-   * keeps; `undefined` if there is no file to keep them from; or `Failure` if the item is a
-   * symbolic link, anything else that is not a regular file, or a file with other hard links.
+   * Replaces a file that `_inspectTarget` allowed, or creates it. The caller must hold the
+   * file's lock.
+   *
+   * @remarks
+   * The contents go to a temporary file in the same directory, which then replaces the
+   * target, so a write that fails part way leaves the previous contents intact rather
+   * than a truncated file. The temporary file is created readable only by its owner and,
+   * when the target exists, takes the target's read, write and execute bits and, except on
+   * Windows, its group before it replaces it; if the group cannot be kept, the target is
+   * left as it was. Setuid, setgid and sticky bits, extended ACLs and extended attributes
+   * are not carried over, and the replacement is owned by the server process's user.
    */
-  private async _replaceableMode(
+  private async _replace(
     itemPath: string,
-    absolutePath: string
-  ): Promise<DetailedResult<number | undefined, IStorageVersionConflict>> {
+    absolutePath: string,
+    contents: string,
+    contentType: string | undefined,
+    target: IExistingFile | undefined
+  ): Promise<DetailedResult<IStorageFileResponse, IStorageVersionConflict>> {
+    const directory = path.dirname(absolutePath);
+    const tempPath = path.join(directory, `.${randomUUID()}${tempSuffix}`);
+    let created = false;
+    try {
+      await fsp.mkdir(directory, { recursive: true });
+      // 'wx' never opens a file or link already at the temporary name.
+      const handle = await fsp.open(tempPath, 'wx', target === undefined ? 0o666 : 0o600);
+      created = true;
+      try {
+        await handle.writeFile(contents, 'utf8');
+        if (target !== undefined) {
+          await handle.chmod(target.mode);
+          if (process.platform !== 'win32') {
+            await handle.chown(-1, target.gid);
+          }
+        }
+      } finally {
+        await handle.close();
+      }
+      await fsp.rename(tempPath, absolutePath);
+      return succeedWithDetail<IStorageFileResponse, IStorageVersionConflict>({
+        path: normalizeRequestPath(itemPath),
+        contents,
+        contentType,
+        version: toVersion(contents)
+      });
+    } catch (err: unknown) {
+      if (created) {
+        await fsp.rm(tempPath, { force: true }).catch(() => undefined);
+      }
+      return failWithDetail<IStorageFileResponse, IStorageVersionConflict>(`${itemPath}: ${_toMessage(err)}`);
+    }
+  }
+
+  /**
+   * Finds whether the item at a path may be read and then saved or deleted, without
+   * opening it.
+   * @returns The existing file's read, write and execute bits and group, which a
+   * replacement keeps; `undefined` if there is no such item; or `Failure` if the item is a
+   * symbolic link or anything else that is not a regular file, or, for a save, a file with
+   * other hard links.
+   */
+  private async _inspectTarget(
+    itemPath: string,
+    absolutePath: string,
+    purpose: 'save' | 'delete'
+  ): Promise<DetailedResult<IExistingFile | undefined, IStorageVersionConflict>> {
     try {
       const stats = await fsp.lstat(absolutePath);
       if (stats.isSymbolicLink()) {
-        return failWithDetail(
-          `${itemPath}: is a symbolic link, which a save would replace rather than follow`
-        );
+        return failWithDetail(`${itemPath}: is a symbolic link, which a ${purpose} would not follow`);
       }
       if (!stats.isFile()) {
         return failWithDetail(`${itemPath}: is not a regular file`);
       }
-      if (stats.nlink > 1) {
+      if (purpose === 'save' && stats.nlink > 1) {
         return failWithDetail(`${itemPath}: has other hard links, which a save would not update`);
       }
-      return succeedWithDetail(stats.mode % 0o1000);
+      return succeedWithDetail({ mode: stats.mode % 0o1000, gid: stats.gid });
     } catch (err: unknown) {
       return _isNotFound(err)
         ? succeedWithDetail(undefined)

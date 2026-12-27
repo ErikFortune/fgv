@@ -289,6 +289,9 @@ export class HttpTreeAccessors<TCT extends string = string>
    * stored them all the same. Settled by reading the file before it is next sent.
    */
   private readonly _unconfirmedSaves: Map<string, string> = new Map();
+  /** Deletions and saves that the last sync failed on, which wait for the next call. */
+  private _heldDeletions: ReadonlySet<string> = new Set();
+  private _heldSaves: ReadonlySet<string> = new Set();
   /** Files taken from the dirty sets by the sync that is running. */
   private readonly _inFlight: Set<string> = new Set();
 
@@ -475,8 +478,10 @@ export class HttpTreeAccessors<TCT extends string = string>
       // The in-flight sync drains the queue in a loop, so it normally includes
       // changes made before it finishes. A change that arrives after its last
       // drain is still pending when it completes, and needs another pass.
+      // Files that run failed on wait for the next call, but anything else still
+      // pending gets a sync of its own, whatever the outcome of that run.
       const result = await this._syncPromise;
-      if (result.isFailure() || (this._dirtyFiles.size === 0 && this._pendingDeletions.size === 0)) {
+      if (!this._hasWorkOutside(this._heldDeletions, this._heldSaves)) {
         return result;
       }
     }
@@ -503,40 +508,62 @@ export class HttpTreeAccessors<TCT extends string = string>
     const failures = new MessageAggregator();
     const failedDeletions = new Set<string>();
     const failedSaves = new Set<string>();
-    let anyWritten = false;
-    while (this._dirtyFiles.size > 0 || this._pendingDeletions.size > 0) {
-      // Snapshot and clear so that changes arriving during the async
-      // requests land in the live sets for the next iteration.
-      const deletions = [...this._pendingDeletions].filter((path) => !failedDeletions.has(path));
-      const dirty = [...this._dirtyFiles].filter((path) => !failedSaves.has(path));
-      this._pendingDeletions.clear();
-      this._dirtyFiles.clear();
-      for (const path of [...deletions, ...dirty]) {
-        this._inFlight.add(path);
-      }
+    // Changes made while the end of the sync is being sent are drained before it returns,
+    // so that a caller waiting on this sync is never left with them pending.
+    do {
+      let anyWritten = false;
+      while (this._hasWorkOutside(failedDeletions, failedSaves)) {
+        // Snapshot and clear so that changes arriving during the async
+        // requests land in the live sets for the next iteration.
+        const deletions = [...this._pendingDeletions].filter((path) => !failedDeletions.has(path));
+        const dirty = [...this._dirtyFiles].filter((path) => !failedSaves.has(path));
+        this._pendingDeletions.clear();
+        this._dirtyFiles.clear();
+        for (const path of [...deletions, ...dirty]) {
+          this._inFlight.add(path);
+        }
 
-      for (const path of deletions) {
-        const deletion = (await this._syncDeletion(path)).withErrorFormat(
-          (message) => `delete ${path}: ${message}`
-        );
-        if (HttpTreeAccessors._holdIfFailed(deletion, path, failedDeletions, failures)) {
-          anyWritten = true;
+        for (const path of deletions) {
+          const deletion = (await this._syncDeletion(path)).withErrorFormat(
+            (message) => `delete ${path}: ${message}`
+          );
+          if (HttpTreeAccessors._holdIfFailed(deletion, path, failedDeletions, failures)) {
+            anyWritten = true;
+          }
+        }
+
+        for (const path of dirty) {
+          if (failedDeletions.has(path)) {
+            failedSaves.add(path);
+          } else if (
+            HttpTreeAccessors._holdIfFailed(await this._syncSave(path), path, failedSaves, failures)
+          ) {
+            anyWritten = true;
+          }
         }
       }
 
-      for (const path of dirty) {
-        if (failedDeletions.has(path)) {
-          failedSaves.add(path);
-        } else if (HttpTreeAccessors._holdIfFailed(await this._syncSave(path), path, failedSaves, failures)) {
-          anyWritten = true;
-        }
+      // The end of a sync is sent only when a file was saved or deleted on the server.
+      if (anyWritten) {
+        (await this._sendSync()).aggregateError(failures);
       }
-    }
+    } while (this._hasWorkOutside(failedDeletions, failedSaves));
 
-    // The end of a sync is sent only when a file was saved or deleted on the server.
-    const synced = anyWritten ? await this._sendSync() : succeed(undefined);
+    this._heldDeletions = failedDeletions;
+    this._heldSaves = failedSaves;
     this._restoreUnsynced(failedDeletions, failedSaves);
-    return failures.returnOrReport(synced, '; ');
+    return failures.returnOrReport(succeed(undefined), '; ');
+  }
+
+  /**
+   * Tests whether any change is pending other than those held aside: a deletion that is not
+   * among `deletions`, or a save that is not among `saves`.
+   */
+  private _hasWorkOutside(deletions: ReadonlySet<string>, saves: ReadonlySet<string>): boolean {
+    return (
+      [...this._pendingDeletions].some((path) => !deletions.has(path)) ||
+      [...this._dirtyFiles].some((path) => !saves.has(path))
+    );
   }
 
   /**

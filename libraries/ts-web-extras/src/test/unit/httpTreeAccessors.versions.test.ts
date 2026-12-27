@@ -452,19 +452,26 @@ describe('HttpTreeAccessors with a versioned server', () => {
   });
 
   describe('a file that cannot be synchronized', () => {
-    function count(request: string): number {
-      return server.requests.filter((r) => r === request).length;
-    }
-
-    async function expectOthersSynced(tree: HttpTreeAccessors, failure: RegExp, held: string): Promise<void> {
+    /**
+     * Runs a sync that fails on `held` and saves `/c.json`, then one that retries `held`,
+     * checking the requests each sends.
+     */
+    async function expectOthersSynced(
+      tree: HttpTreeAccessors,
+      failure: RegExp,
+      held: string,
+      requests: { first: string[]; retry: string[] }
+    ): Promise<void> {
+      server.requests.splice(0);
       expect(await tree.syncToDisk()).toFailWith(failure);
+      expect(server.requests).toEqual(requests.first);
       expect(server.contentsOf('/c.json')).toBe('c');
-      expect(count('POST /sync')).toBe(1);
       expect(tree.getDirtyPaths()).toEqual([held]);
 
       server.stopIntercepting();
       server.requests.splice(0);
       expect(await tree.syncToDisk()).toSucceed();
+      expect(server.requests).toEqual(requests.retry);
       expect(tree.isDirty()).toBe(false);
     }
 
@@ -476,9 +483,62 @@ describe('HttpTreeAccessors with a versioned server', () => {
         method === 'PUT' && path === '/a.json'
           ? jsonResponse({ error: 'too large' }, { status: 422 })
           : undefined;
-      await expectOthersSynced(tree, /sync \/a\.json: HTTP 422/, '/a.json');
-      expect(count('PUT /a.json')).toBe(1);
+      await expectOthersSynced(tree, /sync \/a\.json: HTTP 422/, '/a.json', {
+        first: ['PUT /a.json', 'PUT /c.json', 'POST /sync'],
+        retry: ['PUT /a.json', 'POST /sync']
+      });
       expect(server.contentsOf('/a.json')).toBe('a1');
+    });
+
+    test('does not keep a change made while the sync ends waiting behind a failure, with autoSync', async () => {
+      const tree = await server.open({ autoSync: true });
+      let edited = false;
+      server.intercept = (method, path) => {
+        if (method === 'PUT' && path === '/a.json') {
+          return jsonResponse({ error: 'too large' }, { status: 422 });
+        }
+        if (path === '/sync' && !edited) {
+          edited = true;
+          tree.saveFileContents('/c.json', 'c').orThrow();
+        }
+        return undefined;
+      };
+      server.requests.splice(0);
+      tree.saveFileContents('/a.json', 'a1').orThrow();
+      tree.saveFileContents('/b.json', 'b1').orThrow();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(server.contentsOf('/b.json')).toBe('b1');
+      expect(server.contentsOf('/c.json')).toBe('c');
+      expect(tree.getDirtyPaths()).toEqual(['/a.json']);
+      expect(server.requests).toEqual([
+        'PUT /a.json',
+        'PUT /b.json',
+        'POST /sync',
+        'PUT /c.json',
+        'POST /sync'
+      ]);
+    });
+
+    test('does not keep a change made while the sync ends waiting behind a failure', async () => {
+      const tree = await server.open();
+      let second: Promise<unknown> | undefined;
+      server.intercept = (method, path) => {
+        if (method === 'PUT' && path === '/a.json') {
+          return jsonResponse({ error: 'too large' }, { status: 422 });
+        }
+        if (path === '/sync' && second === undefined) {
+          tree.saveFileContents('/c.json', 'c').orThrow();
+          second = tree.syncToDisk();
+        }
+        return undefined;
+      };
+      tree.saveFileContents('/a.json', 'a1').orThrow();
+      tree.saveFileContents('/b.json', 'b1').orThrow();
+      expect(await tree.syncToDisk()).toFailWith(/^sync \/a\.json: HTTP 422/);
+      expect(await second).toFailWith(/^sync \/a\.json: HTTP 422/);
+      expect(server.contentsOf('/c.json')).toBe('c');
+      expect(tree.getDirtyPaths()).toEqual(['/a.json']);
+      expect(server.requests.filter((r) => r === 'PUT /a.json')).toEqual(['PUT /a.json']);
     });
 
     test('is not sent again in the same sync when it is edited after being refused', async () => {
@@ -492,8 +552,10 @@ describe('HttpTreeAccessors with a versioned server', () => {
         }
         return undefined;
       };
-      await expectOthersSynced(tree, /sync \/a\.json: HTTP 422/, '/a.json');
-      expect(count('PUT /a.json')).toBe(1);
+      await expectOthersSynced(tree, /sync \/a\.json: HTTP 422/, '/a.json', {
+        first: ['PUT /a.json', 'PUT /c.json', 'POST /sync'],
+        retry: ['PUT /a.json', 'POST /sync']
+      });
       expect(server.contentsOf('/a.json')).toBe('a2');
     });
 
@@ -508,8 +570,10 @@ describe('HttpTreeAccessors with a versioned server', () => {
       server.requests.splice(0);
       server.intercept = (method, path) =>
         method === 'GET' && path === '/a.json' ? textResponse('expired', { status: 401 }) : undefined;
-      await expectOthersSynced(tree, /sync \/a\.json: could not check an earlier save: HTTP 401/, '/a.json');
-      expect(server.requests).toEqual(['GET /a.json', 'PUT /a.json', 'POST /sync']);
+      await expectOthersSynced(tree, /sync \/a\.json: could not check an earlier save: HTTP 401/, '/a.json', {
+        first: ['GET /a.json', 'PUT /c.json', 'POST /sync'],
+        retry: ['GET /a.json', 'PUT /a.json', 'POST /sync']
+      });
       expect(server.contentsOf('/a.json')).toBe('a1');
     });
 
@@ -519,8 +583,10 @@ describe('HttpTreeAccessors with a versioned server', () => {
       tree.saveFileContents('/c.json', 'c').orThrow();
       server.intercept = (method, path) =>
         method === 'DELETE' && path === '/a.json' ? textResponse('expired', { status: 401 }) : undefined;
-      await expectOthersSynced(tree, /delete \/a\.json: HTTP 401/, '/a.json');
-      expect(count('DELETE /a.json')).toBe(1);
+      await expectOthersSynced(tree, /delete \/a\.json: HTTP 401/, '/a.json', {
+        first: ['DELETE /a.json', 'PUT /c.json', 'POST /sync'],
+        retry: ['DELETE /a.json', 'POST /sync']
+      });
       expect(server.files.has('/a.json')).toBe(false);
     });
 
