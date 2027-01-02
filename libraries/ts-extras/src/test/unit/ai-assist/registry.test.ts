@@ -118,7 +118,7 @@ describe('AiAssist.registry', () => {
             'gemini-3.5-flash'
           ]
         ],
-        ['xai-grok', ['grok-4.7', 'grok-4.6', 'grok-4.5'], ['grok-4.3', 'grok-4']],
+        ['xai-grok', ['grok-5-beta', 'grok-4.7', 'grok-4.6', 'grok-4.5'], ['grok-4.3', 'grok-4']],
         [
           'anthropic',
           [
@@ -374,11 +374,18 @@ describe('AiAssist.registry', () => {
       expect(AiAssist.resolveProviderModel(desc, undefined, 'advanced')).toSucceedWith('grok-4.7');
     });
 
-    test('frontier cascades to the advanced id (no frontier key on the descriptor)', () => {
-      // The xAI map deliberately omits a frontier key, so a frontier request must cascade
-      // frontier → advanced → grok-4.7. This is the real registry descriptor, so it is the
-      // live proof of the cascade against the shipped xAI defaults.
+    test('frontier resolves to grok-4.7 via @xai-grok:frontier, whose ladder starts at grok-5-beta', () => {
+      // The alias targets the best model every team reaches; grok-5-beta, entitlement-gated, heads
+      // the probe ladder instead, so a non-probing frontier call keeps grok-4.7.
+      expect(AiAssist.resolveModel(desc.defaultModel, 'frontier')).toBe('@xai-grok:frontier');
       expect(AiAssist.resolveProviderModel(desc, undefined, 'frontier')).toSucceedWith('grok-4.7');
+      expect(desc.modelLadders?.['@xai-grok:frontier']).toEqual(['grok-5-beta', 'grok-4.7']);
+    });
+
+    test('grok-5-beta routes to the Responses API; the grok-4 line does not', () => {
+      expect(AiAssist.isResponsesOnlyModel(desc, 'grok-5-beta')).toBe(true);
+      expect(AiAssist.isResponsesOnlyModel(desc, 'grok-4.7')).toBe(false);
+      expect(AiAssist.isResponsesOnlyModel(desc, 'grok-4.3')).toBe(false);
     });
 
     test('image tier resolves to grok-imagine-image-2.0 and routes via its own quality-capable entry', () => {
@@ -452,6 +459,7 @@ describe('AiAssist.registry', () => {
         expect(desc.defaultModel).toEqual({
           base: '@xai-grok:standard',
           advanced: '@xai-grok:flagship',
+          frontier: '@xai-grok:frontier',
           image: '@xai-grok:imagine'
         });
         expect(desc.supportedTools).toContain('web_search');

@@ -45,7 +45,8 @@ const ALIASES_WITHOUT_A_LIMIT: ReadonlyArray<string> = [
   // docs.x.ai states a context window and a default `max_output_tokens` (128,000 when unset,
   // "set a larger value to allow longer generations"), but no maximum.
   '@xai-grok:standard',
-  '@xai-grok:flagship'
+  '@xai-grok:flagship',
+  '@xai-grok:frontier'
 ];
 
 function getDescriptor(id: AiAssist.AiProviderId): AiAssist.IAiProviderDescriptor {

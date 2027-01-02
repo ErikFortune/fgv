@@ -29,6 +29,7 @@ import type { IAiStructuredOutputCapability, StructuredOutputEnforcement } from 
 import type { IAiCompletionUsage } from './usageTypes';
 import type { IAnthropicThinkingOffRule } from './anthropicThinkingOff';
 import type { IGeminiThinkingConfig, IGeminiThinkingLevelRule } from './geminiThinking';
+import type { IAiUnavailableModelErrorRule, IModelLadderMap } from './modelSelection';
 import { walkModelSpec } from './modelSpecResolver';
 import type {
   AiServerToolType,
@@ -798,6 +799,25 @@ export interface IAiProviderDescriptor {
    * `embedding` capability arrays.
    */
   readonly aliases?: IModelAliasMap;
+  /**
+   * Candidate ladders for {@link AiAssist.selectAvailableModel}, keyed by fgv alias: the models an
+   * account might reach for that alias, best first. Absent, or no entry for an alias, means the
+   * alias's one target is its whole ladder.
+   *
+   * @remarks
+   * An alias target is the best model a default-configured account reaches; a ladder head is the
+   * best any account might reach, so a ladder may start above its alias target (a model gated by
+   * entitlement or account policy). Every ladder contains its alias's resolved target, so a probe
+   * that walks it can always reach the model a non-probing call would use. Consulted only by the
+   * probe: completions, streaming and capability lookups resolve the alias as usual.
+   */
+  readonly modelLadders?: IModelLadderMap;
+  /**
+   * Provider errors that mean "this model is not available to this account", for
+   * {@link AiAssist.selectAvailableModel}. Absent means the probe applies a generic rule (a 404 is
+   * an unknown model). Each rule should cite the provider page or captured response it came from.
+   */
+  readonly unavailableModelErrors?: ReadonlyArray<IAiUnavailableModelErrorRule>;
   /** Which server-side tools this provider supports (empty = none). */
   readonly supportedTools: ReadonlyArray<AiServerToolType>;
   /**

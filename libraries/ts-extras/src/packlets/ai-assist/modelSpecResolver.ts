@@ -18,8 +18,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-import { fail, formatValueForMessage, type Result, succeed } from '@fgv/ts-utils';
-import type { ModelSpec, ModelSpecKey } from './model';
+import { fail, formatValueForMessage, mapResults, type Result, succeed } from '@fgv/ts-utils';
+import type { IModelSpecMap, ModelSpec, ModelSpecKey } from './model';
 
 /**
  * Default context key used as fallback when resolving a {@link AiAssist.ModelSpec}.
@@ -73,6 +73,43 @@ export function resolveModel(spec: ModelSpec, context?: string): string {
 }
 
 /**
+ * The keys of a spec object that a `context` request falls back through, best first: the tier
+ * cascade's present keys, then the shared `base` key; when none is present, the spec's first key
+ * (none for an empty spec).
+ * @internal
+ */
+function specCandidateKeys(spec: object, context: string | undefined): ReadonlyArray<string> {
+  // Own keys only, in the spec and in the fallback table: `in` and a plain index would also find
+  // `Object.prototype` members, so a context such as `'constructor'` would walk into a function
+  // instead of falling back to `base`.
+  const hasOwn = (target: object, candidate: string): boolean =>
+    Object.prototype.hasOwnProperty.call(target, candidate);
+  // A tier key cascades via TIER_FALLBACK; any other key resolves flat as [context]; undefined drops
+  // straight to the shared 'base' fallback.
+  const order: ReadonlyArray<string> =
+    context === undefined ? [] : hasOwn(TIER_FALLBACK, context) ? TIER_FALLBACK[context] : [context];
+  const own = (candidate: string): boolean => hasOwn(spec, candidate);
+  const keys = [...order.filter(own), ...(own(MODEL_SPEC_BASE_KEY) ? [MODEL_SPEC_BASE_KEY] : [])];
+  const unique = keys.filter((key, index) => keys.indexOf(key) === index);
+  // Last resort: the first key the spec has.
+  return unique.length > 0 ? unique : Object.keys(spec).slice(0, 1);
+}
+
+/**
+ * Refuses a spec value outside the {@link AiAssist.ModelSpec} type — reachable from untyped JSON or
+ * a cast — rather than letting a key lookup throw on it.
+ * @internal
+ */
+function asSpecMap(spec: ModelSpec, path: string): Result<IModelSpecMap> {
+  if (typeof spec !== 'object' || spec === null) {
+    return fail(
+      `model spec ${path} is ${formatValueForMessage(spec)}: expected a model id or a model spec object`
+    );
+  }
+  return succeed(spec);
+}
+
+/**
  * The walk behind {@link AiAssist.resolveModel} and {@link AiAssist.resolveProviderModel}: the same
  * rules, failing with the dotted path of a key whose value is neither a model id nor a spec object.
  * @internal
@@ -81,29 +118,29 @@ export function walkModelSpec(spec: ModelSpec, context: string | undefined, path
   if (typeof spec === 'string') {
     return succeed(spec);
   }
-  // `ModelSpec` excludes this, but untyped JSON or a cast does not: refuse the value here rather
-  // than let the `in` below throw on it.
-  if (typeof spec !== 'object' || spec === null) {
-    return fail(
-      `model spec ${path} is ${formatValueForMessage(spec)}: expected a model id or a model spec object`
-    );
-  }
+  return asSpecMap(spec, path).onSuccess((map) => {
+    const key = specCandidateKeys(map, context)[0];
+    // Last resort exhausted: an empty spec names no model.
+    return key === undefined ? succeed('') : walkModelSpec(map[key], undefined, `${path}.${key}`);
+  });
+}
 
-  // Ordered candidate keys for this context: a tier key cascades via
-  // TIER_FALLBACK; any other key resolves flat as [context]; undefined drops
-  // straight to the shared 'base' fallback below.
-  // Own keys only, in the spec and in the fallback table: `in` and a plain index would also find
-  // `Object.prototype` members, so a context such as `'constructor'` would walk into a function
-  // instead of falling back to `base`.
-  const hasOwn = (target: object, candidate: string): boolean =>
-    Object.prototype.hasOwnProperty.call(target, candidate);
-  const order: ReadonlyArray<string> =
-    context === undefined ? [] : hasOwn(TIER_FALLBACK, context) ? TIER_FALLBACK[context] : [context];
-  const own = (candidate: string): boolean => hasOwn(spec, candidate);
-  const key = order.find(own) ?? (own(MODEL_SPEC_BASE_KEY) ? MODEL_SPEC_BASE_KEY : Object.keys(spec)[0]);
-  // Last resort exhausted: an empty spec names no model.
-  if (key === undefined) {
-    return succeed('');
+/**
+ * Every model a `context` request could fall back to, best first: where {@link walkModelSpec} takes
+ * the first present key of the cascade, this takes each one, in order, and resolves its value the
+ * way {@link walkModelSpec} does. A string spec yields itself; an empty spec yields nothing.
+ * Values are returned unresolved — an alias stays an alias — and may repeat.
+ * @internal
+ */
+export function walkModelSpecCascade(
+  spec: ModelSpec,
+  context: string | undefined,
+  path: string
+): Result<ReadonlyArray<string>> {
+  if (typeof spec === 'string') {
+    return succeed([spec]);
   }
-  return walkModelSpec(spec[key], undefined, `${path}.${key}`);
+  return asSpecMap(spec, path).onSuccess((map) =>
+    mapResults(specCandidateKeys(map, context).map((key) => walkModelSpec(map[key], undefined, `${path}.${key}`)))
+  );
 }
