@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@fgv/ts-extras",
+      "comment": "BREAKING (implementers and mocks only): callProviderCompletion now returns DetailedResult<IAiCompletionResponse, IAiCallFailure>; a failure that reached the wire carries an IAiCallFailure detail (kind 'http-status' with status, raw body and parsed error fields, 'network', 'aborted' or 'invalid-body'), a failure refused before the wire carries none, and every failure message is unchanged. ai-assist adds selectAvailableModel, which probes a tier's model ladder best first with one minimal completion per candidate and returns the first model the account can use, with the trail; a candidate is skipped only on an error matched by the descriptor's new unavailableModelErrors rules, and every other failure stops the probe with a reason (transient, aborted, unauthenticated, rejected-request, exhausted). Descriptors gain modelLadders and unavailableModelErrors. Registry: xai-grok gains a frontier tier (@xai-grok:frontier -> grok-4.7, ladder grok-5-beta then grok-4.7), grok-5-beta routes to the Responses API and cannot turn thinking off; @anthropic:opus gets the ladder claude-opus-5-6 then claude-opus-5-5; Anthropic, OpenAI, Gemini and xAI declare cited unavailable-model rules, including Anthropic's data-retention 400.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@fgv/ts-extras"
+}

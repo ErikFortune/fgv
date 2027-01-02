@@ -531,8 +531,8 @@ export const geminiModelTiersScenario: IScenario = makeTierScenario({
 });
 
 /**
- * xAI model-tier canary — exercises `base` / `advanced` and a `frontier` request that cascades to
- * the `advanced` (grok-4.7) id, plus the `image` tier resolution (`@xai-grok:imagine` →
+ * xAI model-tier canary — exercises `base` / `advanced` / `frontier` (the `@xai-grok:frontier`
+ * alias, on grok-4.7), plus the `image` tier resolution (`@xai-grok:imagine` →
  * `grok-imagine-image-2.0`). Added with the xAI alias-registry adoption to provide the first
  * live proof that the `@xai-grok:flagship` target answers — once run with `XAI_API_KEY`; the
  * keyless run is the STOP-FLAG resolver-only state. Each tier is probed with thinking effort `none`
@@ -545,7 +545,7 @@ export const xaiModelTiersScenario: IScenario = makeTierScenario({
   title: 'xAI Model Tiers',
   description:
     'Resolves and (with XAI_API_KEY) live-canaries the xAI base/advanced tiers (grok-4.3 / ' +
-    'grok-4.7) plus a frontier request that cascades to the advanced (grok-4.7) id, and resolves ' +
+    'grok-4.7) plus the frontier tier (@xai-grok:frontier -> grok-4.7), and resolves ' +
     'the image tier (grok-imagine-image-2.0), probes each tier with thinking effort none and low (and none with onUnsupported fail), ' +
     'and fires one live image generation with quality medium. Logs each alias -> concrete id. ' +
     'Web-runnable.',

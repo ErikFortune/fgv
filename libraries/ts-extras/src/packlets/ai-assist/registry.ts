@@ -88,10 +88,10 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
       // DATA RETENTION: claude-opus-5-6 "requires 30-day data retention unless your organization is
       // eligible to use it with zero data retention (ZDR). On the Claude API, a request that doesn't
       // meet this requirement returns a 400 error" (whats-new-opus-5-6, fetched 2027-01-02). That is
-      // an account property the library cannot see, so nothing here checks it: the provider's 400
-      // text reaches the caller in the failure message. A caller whose organization lacks 30-day
-      // retention should name `claude-opus-5-5` explicitly (as modelOverride or defaultModel.advanced)
-      // rather than use this alias.
+      // an account property a plain completion cannot see: the provider's 400 text reaches the caller
+      // in the failure message. `selectAvailableModel` recognizes that 400 (the 'anthropic-retention'
+      // rule below) and walks this alias's ladder down to claude-opus-5-5; a caller that does not
+      // probe and lacks 30-day retention should name `claude-opus-5-5` explicitly.
       '@anthropic:opus': 'claude-opus-5-6',
       // NON-tier alias; modelOverride only (was claude-haiku-4-5-20251001, still Active but past its
       // "not sooner than 2026-10-15" retirement date). claude-haiku-5-5 is adaptive-only and accepts
@@ -107,6 +107,34 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
       // (sonnet-5-6) and advanced (opus-5-6) are both thinking-capable, so a thinking-context
       // call flat-falls to base safely.
     },
+    modelLadders: {
+      // claude-opus-5-6 is gated on the organization's data retention (see '@anthropic:opus' above);
+      // claude-opus-5-5 has no such requirement and accepts the same request surface.
+      '@anthropic:opus': ['claude-opus-5-6', 'claude-opus-5-5']
+    },
+    unavailableModelErrors: [
+      // "404 - `not_found_error`: The requested resource was not found"
+      // (https://platform.claude.com/docs/en/api/errors, fetched 2027-01-02). A model the account
+      // cannot access is a 404 too: "For Claude Mythos models, the error is a 404 `not_found_error`
+      // instead. A 404 can also mean that you don't have access to the model"
+      // (https://platform.claude.com/docs/en/manage-claude/api-and-data-retention, fetched 2027-01-02).
+      { id: 'anthropic-not-found', status: 404, type: 'not_found_error', outcome: 'not-found' },
+      // "403 - `permission_error`: Your API key does not have permission to use the specified
+      // resource" (https://platform.claude.com/docs/en/api/errors, fetched 2027-01-02).
+      { id: 'anthropic-permission', status: 403, type: 'permission_error', outcome: 'permission-denied' },
+      // The retention gate. The page quotes the whole body: 400, `invalid_request_error`, message "In
+      // order to access this model, your organization or workspace must have data retention enabled."
+      // (https://platform.claude.com/docs/en/manage-claude/api-and-data-retention, fetched
+      // 2027-01-02). It carries no finer code, so the message is the only discriminator: any other
+      // 400 (a spend limit is also a 400, per the errors page) is a request error, not a gate.
+      {
+        id: 'anthropic-retention',
+        status: 400,
+        type: 'invalid_request_error',
+        messageIncludes: 'must have data retention enabled',
+        outcome: 'policy-gated'
+      }
+    ],
     supportedTools: ['web_search'],
     corsRestricted: false,
     streamingCorsRestricted: false,
@@ -390,6 +418,14 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     // "Gemini 2.5 series models don't support `thinkingLevel`; use `thinkingBudget` instead"
     // (generateContent thinking page, fetched 2026-11-11). An explicit level is refused there.
     geminiThinkingLevelRejectedModelPrefixes: ['gemini-2.5'],
+    unavailableModelErrors: [
+      // "`model_not_found` | 404 Not Found | The specified model was not found"
+      // (https://aistudio.google.com/docs/api-errors, fetched 2027-01-02). That page documents the
+      // Interactions API, so the generateContent body is not matched — the status alone. The
+      // documented 403 causes (verification, billing, a restricted project) are project-wide, so
+      // no 403 rule.
+      { id: 'gemini-not-found', status: 404, outcome: 'not-found' }
+    ],
     corsRestricted: false,
     streamingCorsRestricted: false,
     acceptsImageInput: true,
@@ -552,6 +588,12 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     streamingCorsRestricted: false,
     acceptsImageInput: true,
     responsesOnlyModelPrefixes: ['gpt-5.5-pro'],
+    unavailableModelErrors: [
+      // "404 - Not found … If `error.code` is `model_not_found`, follow the model availability checks"
+      // (https://developers.openai.com/api/docs/guides/error-codes, fetched 2027-01-02). The only
+      // documented 403 is an unsupported country, which is account-wide, so no 403 rule.
+      { id: 'openai-model-not-found', status: 404, code: 'model_not_found', outcome: 'not-found' }
+    ],
     // OpenAI's Chat Completions API deprecated max_tokens in favor of max_completion_tokens.
     chatOutputTokensField: 'max_completion_tokens',
     // Reject reasoning_effort 'none'. gpt-6-astra: model page lists effort low..max, and a live
@@ -664,10 +706,15 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     defaultModel: {
       base: '@xai-grok:standard', // grok-4.3 (was the raw id; the cheap line + retirement-wave redirect target)
       advanced: '@xai-grok:flagship', // grok-4.7 ($2/$6, same advanced band as grok-4.5 before it)
+      frontier: '@xai-grok:frontier', // grok-4.7; selectAvailableModel tries grok-5-beta first (see modelLadders)
       image: '@xai-grok:imagine' // grok-imagine-image-2.0 (was grok-imagine-image-quality; before that the raw id)
-      // no frontier key → a frontier request cascades advanced → grok-4.7 (see resolveModel)
     },
     aliases: {
+      // frontier tier. Targets grok-4.7, the best model every team reaches: grok-5-beta "API access
+      // is limited to selected enterprise teams during the beta. Teams without access won't see the
+      // model" (https://docs.grok.com/developers/grok-5-beta, fetched 2027-01-02), so it heads this
+      // alias's ladder instead of being its target.
+      '@xai-grok:frontier': 'grok-4.7',
       '@xai-grok:standard': 'grok-4.3', // base tier; NOT deprecated (as of 2026-09-24) — superseded as flagship by grok-4.5, then grok-4.7
       '@xai-grok:flagship': 'grok-4.7', // advanced tier; reasoning effort low..xhigh, default high (was grok-4.5, no retirement announced as of 2026-09-24)
       '@xai-grok:imagine': 'grok-imagine-image-2.0' // image tier (was grok-imagine-image-quality, retired 2026-11-02 — after that its slug redirects to grok-imagine-image-2.0 at quality 'low')
@@ -679,7 +726,23 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     // Reject reasoning_effort 'none'. All three model pages list efforts low..xhigh; grok-4.7 also
     // returned a live 400 "This model does not support `reasoning_effort` value `none`"
     // (2026-09-25). grok-4.3 lists 'none' and accepts it.
-    thinkingRequiredModelPrefixes: ['grok-4.7', 'grok-4.6', 'grok-4.5'],
+    // grok-5-beta: "supports "low", "medium" (default), "high", and "max"" — no 'none'
+    // (https://docs.grok.com/developers/grok-5-beta, fetched 2027-01-02).
+    thinkingRequiredModelPrefixes: ['grok-5-beta', 'grok-4.7', 'grok-4.6', 'grok-4.5'],
+    // grok-5-beta lists "APIs: Responses API" only (same page).
+    responsesOnlyModelPrefixes: ['grok-5-beta'],
+    modelLadders: {
+      '@xai-grok:frontier': ['grok-5-beta', 'grok-4.7']
+    },
+    unavailableModelErrors: [
+      // "404 Not Found | All endpoints | A model specified in a POST request body was not found" and
+      // "403 Forbidden | All endpoints | Your API key or team doesn't have permission to perform the
+      // action" (https://docs.grok.com/docs/key-information/debugging, fetched 2027-01-02). The body
+      // shape is not documented, so the status alone; what a team without grok-5-beta access
+      // receives is not documented either.
+      { id: 'xai-not-found', status: 404, outcome: 'not-found' },
+      { id: 'xai-forbidden', status: 403, outcome: 'permission-denied' }
+    ],
     // max_tokens: "[DEPRECATED] … Deprecated in favor of `max_completion_tokens`", which xAI describes
     // as bounding visible output only, not reasoning tokens
     // (https://docs.grok.com/developers/rest-api-reference/inference/chat-completions, formerly

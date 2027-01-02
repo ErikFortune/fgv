@@ -34,7 +34,9 @@ import { checkSamplingParams, temperatureAcceptedWithThinking } from './sampling
 import { isJsonObject, type JsonObject } from '@fgv/ts-json-base';
 import {
   captureResult,
+  type DetailedResult,
   fail,
+  failWithDetail,
   type Logging,
   Result,
   succeed,
@@ -88,7 +90,7 @@ import {
   geminiAuthHeader,
   resolveEffectiveBaseUrl
 } from './endpoint';
-import { type IAiApiConfig, fetchJson } from './http';
+import { type IAiApiConfig, type IAiCallFailure, fetchJson } from './http';
 import { type IAiVerifiedEndpoint, schemaWireProviderId } from './schemaKeywords';
 import { serverToolsToAnthropic, serverToolsToGemini, serverToolsToResponsesApi } from './toolFormats';
 import {
@@ -328,6 +330,29 @@ const geminiResponse: Validator<IGeminiResponse> = Validators.object<IGeminiResp
 // ============================================================================
 
 /**
+ * Detail for a failure that follows a 2xx answer: the provider served the request, but the body
+ * was not what the adapter expected.
+ * @internal
+ */
+const INVALID_BODY: IAiCallFailure = { kind: 'invalid-body' };
+
+/**
+ * Tags a failure of the post-2xx response handling as `'invalid-body'`.
+ * @internal
+ */
+function asResponseBody<T>(result: Result<T>): DetailedResult<T, IAiCallFailure> {
+  return result.withFailureDetail(INVALID_BODY);
+}
+
+/**
+ * The completion result type shared by the adapters and the dispatcher. A failure carries an
+ * {@link AiAssist.IAiCallFailure} detail when the request reached the wire, and none when it was
+ * refused before.
+ * @internal
+ */
+type CompletionResult = DetailedResult<IAiCompletionResponse, IAiCallFailure>;
+
+/**
  * Calls an OpenAI-compatible chat completion endpoint.
  * Works for xAI Grok, OpenAI, Groq, and Mistral.
  * @internal
@@ -346,11 +371,11 @@ async function callOpenAiCompletion(
   reportsUsage: boolean = false,
   cache?: IAiCacheRequest,
   cacheKeyHeader?: string
-): Promise<Result<IAiCompletionResponse>> {
+): Promise<CompletionResult> {
   const url = `${config.baseUrl}/chat/completions`;
   const systemContentResult = buildOpenAiChatSystemContent(prompt.system, cache);
   if (systemContentResult.isFailure()) {
-    return fail(systemContentResult.message);
+    return failWithDetail(systemContentResult.message);
   }
   const messages = buildMessages(systemContentResult.value, buildOpenAiChatUserContent(prompt), {
     head
@@ -397,7 +422,7 @@ async function callOpenAiCompletion(
   logger?.info(`OpenAI completion: model=${config.model}`);
   const jsonResult = await fetchJson(url, headers, body, logger, signal);
   if (jsonResult.isFailure()) {
-    return fail(jsonResult.message);
+    return failWithDetail(jsonResult.message, jsonResult.detail);
   }
   // Only descriptors with confirmed cache-relevant usage reporting are normalized — the
   // adapter is shared by Groq/Mistral/Ollama/openai-compat too, and an ordinary usage block
@@ -406,18 +431,20 @@ async function callOpenAiCompletion(
   const usage = reportsUsage
     ? normalizeOpenAiChatUsage(isJsonObject(rawUsage) ? rawUsage : undefined)
     : undefined;
-  return openAiResponse
-    .validate(jsonResult.value)
-    .withErrorFormat((msg) => `OpenAI API response: ${msg}`)
-    .onSuccess((response) => {
-      const choice = response.choices[0];
-      return succeed({
-        content: choice.message.content,
-        truncated: choice.finish_reason === 'length',
-        structuredOutput: structured.enforcement,
-        ...(usage !== undefined ? { usage } : {})
-      });
-    });
+  return asResponseBody(
+    openAiResponse
+      .validate(jsonResult.value)
+      .withErrorFormat((msg) => `OpenAI API response: ${msg}`)
+      .onSuccess((response) => {
+        const choice = response.choices[0];
+        return succeed({
+          content: choice.message.content,
+          truncated: choice.finish_reason === 'length',
+          structuredOutput: structured.enforcement,
+          ...(usage !== undefined ? { usage } : {})
+        });
+      })
+  );
 }
 
 // ============================================================================
@@ -459,11 +486,11 @@ async function callOpenAiResponsesCompletion(
   structured: IResolvedStructuredOutput = NO_STRUCTURED_OUTPUT,
   reportsUsage: boolean = false,
   cache?: IAiCacheRequest
-): Promise<Result<IAiCompletionResponse>> {
+): Promise<CompletionResult> {
   const url = `${config.baseUrl}/responses`;
   const systemContentResult = buildOpenAiResponsesSystemContent(prompt.system, cache);
   if (systemContentResult.isFailure()) {
-    return fail(systemContentResult.message);
+    return failWithDetail(systemContentResult.message);
   }
   const input = buildMessages(systemContentResult.value, buildOpenAiResponsesUserContent(prompt), {
     head
@@ -500,26 +527,28 @@ async function callOpenAiResponsesCompletion(
   logger?.info(`OpenAI Responses API: model=${config.model}, tools=${tools.map((t) => t.type).join(',')}`);
   const jsonResult = await fetchJson(url, headers, body, logger, signal);
   if (jsonResult.isFailure()) {
-    return fail(jsonResult.message);
+    return failWithDetail(jsonResult.message, jsonResult.detail);
   }
   // See the identical gate in callOpenAiCompletion above — this route is shared the same way.
   const rawResponsesUsage = jsonResult.value.usage;
   const responsesUsage = reportsUsage
     ? normalizeOpenAiResponsesUsage(isJsonObject(rawResponsesUsage) ? rawResponsesUsage : undefined)
     : undefined;
-  return responsesApiResponse
-    .validate(jsonResult.value)
-    .withErrorFormat((msg) => `Responses API response: ${msg}`)
-    .onSuccess((response) => {
-      return extractResponsesApiText(response.output).onSuccess((text) =>
-        succeed({
-          content: text,
-          truncated: response.status === 'incomplete',
-          structuredOutput: structured.enforcement,
-          ...(responsesUsage !== undefined ? { usage: responsesUsage } : {})
-        })
-      );
-    });
+  return asResponseBody(
+    responsesApiResponse
+      .validate(jsonResult.value)
+      .withErrorFormat((msg) => `Responses API response: ${msg}`)
+      .onSuccess((response) => {
+        return extractResponsesApiText(response.output).onSuccess((text) =>
+          succeed({
+            content: text,
+            truncated: response.status === 'incomplete',
+            structuredOutput: structured.enforcement,
+            ...(responsesUsage !== undefined ? { usage: responsesUsage } : {})
+          })
+        );
+      })
+  );
 }
 
 // ============================================================================
@@ -633,12 +662,12 @@ async function callAnthropicCompletion(
   structured: IResolvedStructuredOutput = NO_STRUCTURED_OUTPUT,
   cache?: IAiCacheRequest,
   thinkingOffType: AnthropicThinkingOffType = 'disabled'
-): Promise<Result<IAiCompletionResponse>> {
+): Promise<CompletionResult> {
   const url = `${config.baseUrl}/messages`;
   const messages = buildAnthropicMessages(prompt, { head });
   const systemResult = buildAnthropicSystem(prompt.system, cache);
   if (systemResult.isFailure()) {
-    return fail(systemResult.message);
+    return failWithDetail(systemResult.message);
   }
   const body: Record<string, unknown> = {
     model: config.model,
@@ -690,7 +719,7 @@ async function callAnthropicCompletion(
   // exercised without first breaking the very thing it guards against.
   /* c8 ignore next 6 - defensive: internal consistency check, see above */
   if (structured.enforcement === 'tool-forced' && tools !== undefined && tools.length > 0) {
-    return fail(
+    return failWithDetail(
       `Anthropic completion: structured output and server-side tools both claim the tools channel; ` +
         `this combination must be refused before reaching the adapter`
     );
@@ -710,7 +739,7 @@ async function callAnthropicCompletion(
 
   const jsonResult = await fetchJson(url, headers, body, logger, signal);
   if (jsonResult.isFailure()) {
-    return fail(jsonResult.message);
+    return failWithDetail(jsonResult.message, jsonResult.detail);
   }
 
   const rawContent = (jsonResult.value as Record<string, unknown>).content;
@@ -720,25 +749,27 @@ async function callAnthropicCompletion(
     isJsonObject(rawAnthropicUsage) ? rawAnthropicUsage : undefined
   );
   if (!Array.isArray(rawContent)) {
-    return fail('Anthropic API response: content is not an array');
+    return failWithDetail('Anthropic API response: content is not an array', INVALID_BODY);
   }
   if (typeof stopReason !== 'string') {
-    return fail('Anthropic API response: stop_reason is missing or not a string');
+    return failWithDetail('Anthropic API response: stop_reason is missing or not a string', INVALID_BODY);
   }
   if (stopReason === ANTHROPIC_SCHEMA_ENFORCEMENT_FAILED) {
-    return fail(anthropicSchemaEnforcementFailedMessage('Anthropic API response'));
+    return failWithDetail(anthropicSchemaEnforcementFailedMessage('Anthropic API response'), INVALID_BODY);
   }
   const extracted =
     structured.enforcement === 'tool-forced'
       ? extractAnthropicStructuredOutput(rawContent)
       : extractAnthropicText(rawContent);
-  return extracted.onSuccess((text) =>
-    succeed({
-      content: text,
-      truncated: stopReason === 'max_tokens',
-      structuredOutput: structured.enforcement,
-      ...(anthropicUsage !== undefined ? { usage: anthropicUsage } : {})
-    })
+  return asResponseBody(
+    extracted.onSuccess((text) =>
+      succeed({
+        content: text,
+        truncated: stopReason === 'max_tokens',
+        structuredOutput: structured.enforcement,
+        ...(anthropicUsage !== undefined ? { usage: anthropicUsage } : {})
+      })
+    )
   );
 }
 
@@ -762,7 +793,7 @@ async function callGeminiCompletion(
   resolvedThinking?: IResolvedThinkingConfig,
   maxTokens?: number,
   structured: IResolvedStructuredOutput = NO_STRUCTURED_OUTPUT
-): Promise<Result<IAiCompletionResponse>> {
+): Promise<CompletionResult> {
   const url = `${config.baseUrl}/models/${config.model}:generateContent`;
   const contents = buildGeminiContents(prompt, { head });
 
@@ -803,42 +834,44 @@ async function callGeminiCompletion(
 
   const jsonResult = await fetchJson(url, headers, body, logger, signal);
   if (jsonResult.isFailure()) {
-    return fail(jsonResult.message);
+    return failWithDetail(jsonResult.message, jsonResult.detail);
   }
   const rawGeminiUsage = jsonResult.value.usageMetadata;
   const geminiUsage = normalizeGeminiUsage(isJsonObject(rawGeminiUsage) ? rawGeminiUsage : undefined);
-  return geminiResponse
-    .validate(jsonResult.value)
-    .withErrorFormat((msg) => `Gemini API response: ${msg}`)
-    .onSuccess((response) => {
-      const candidate = response.candidates[0];
-      // ALL parts, not `parts[0]`. Gemini may split one reply across several
-      // text parts, and reading only the first silently discards the rest —
-      // yielding a truncated document that often still parses, which is the
-      // worst way to be wrong. The streaming adapter has always concatenated
-      // (`fullText += part.text`); this path did not, so the same response gave
-      // different text depending on which one you called.
-      //
-      // `part.text ?? ''` rather than `part.text`: a reasoning or tool part contributes no text,
-      // and joining `undefined` would put the literal string "undefined" into the reply.
-      const content = candidate.content?.parts?.map((part) => part.text ?? '').join('') ?? '';
-      if (content.length === 0) {
-        // Nothing came back. If the candidate says why, say so — an empty string handed to a
-        // caller is indistinguishable from a model that legitimately replied with nothing, and
-        // sends them looking in the wrong place.
-        const reason = candidate.finishReason;
-        if (reason !== undefined && !benignGeminiFinishReasons.has(reason)) {
-          const suffix = candidate.finishMessage ? ` — ${candidate.finishMessage}` : '';
-          return fail(`Gemini completion declined: ${reason}${suffix}`);
+  return asResponseBody(
+    geminiResponse
+      .validate(jsonResult.value)
+      .withErrorFormat((msg) => `Gemini API response: ${msg}`)
+      .onSuccess((response) => {
+        const candidate = response.candidates[0];
+        // ALL parts, not `parts[0]`. Gemini may split one reply across several
+        // text parts, and reading only the first silently discards the rest —
+        // yielding a truncated document that often still parses, which is the
+        // worst way to be wrong. The streaming adapter has always concatenated
+        // (`fullText += part.text`); this path did not, so the same response gave
+        // different text depending on which one you called.
+        //
+        // `part.text ?? ''` rather than `part.text`: a reasoning or tool part contributes no text,
+        // and joining `undefined` would put the literal string "undefined" into the reply.
+        const content = candidate.content?.parts?.map((part) => part.text ?? '').join('') ?? '';
+        if (content.length === 0) {
+          // Nothing came back. If the candidate says why, say so — an empty string handed to a
+          // caller is indistinguishable from a model that legitimately replied with nothing, and
+          // sends them looking in the wrong place.
+          const reason = candidate.finishReason;
+          if (reason !== undefined && !benignGeminiFinishReasons.has(reason)) {
+            const suffix = candidate.finishMessage ? ` — ${candidate.finishMessage}` : '';
+            return fail(`Gemini completion declined: ${reason}${suffix}`);
+          }
         }
-      }
-      return succeed({
-        content,
-        truncated: candidate.finishReason === 'MAX_TOKENS',
-        structuredOutput: structured.enforcement,
-        ...(geminiUsage !== undefined ? { usage: geminiUsage } : {})
-      });
-    });
+        return succeed({
+          content,
+          truncated: candidate.finishReason === 'MAX_TOKENS',
+          structuredOutput: structured.enforcement,
+          ...(geminiUsage !== undefined ? { usage: geminiUsage } : {})
+        });
+      })
+  );
 }
 
 // ============================================================================
@@ -849,11 +882,17 @@ async function callGeminiCompletion(
  * Calls the appropriate chat completion API for a given provider. Routes by
  * `apiFormat`: `'openai'` (xAI/OpenAI/Groq/Mistral — switches to Responses API
  * when tools are set), `'anthropic'`, or `'gemini'`.
+ *
+ * @remarks
+ * A failure that reached the wire carries an {@link AiAssist.IAiCallFailure} detail saying how it
+ * failed (a non-2xx status with its body, a network failure, an abort, or a 2xx body the adapter
+ * could not read); a failure refused before any request was sent carries none. The failure message
+ * is the same either way.
  * @public
  */
 export async function callProviderCompletion(
   params: IProviderCompletionParams
-): Promise<Result<IAiCompletionResponse>> {
+): Promise<DetailedResult<IAiCompletionResponse, IAiCallFailure>> {
   const {
     descriptor,
     apiKey,
@@ -875,16 +914,16 @@ export async function callProviderCompletion(
 
   const splitResult = splitChatRequest(system, messages);
   if (splitResult.isFailure()) {
-    return fail(splitResult.message);
+    return failWithDetail(splitResult.message);
   }
   const { prompt, head } = splitResult.value;
 
   const baseUrlResult = resolveEffectiveBaseUrl(descriptor, endpoint);
   if (baseUrlResult.isFailure()) {
-    return fail(baseUrlResult.message);
+    return failWithDetail(baseUrlResult.message);
   }
   if (prompt.attachments.length > 0 && !descriptor.acceptsImageInput) {
-    return fail(`provider "${descriptor.id}" does not accept image input`);
+    return failWithDetail(`provider "${descriptor.id}" does not accept image input`);
   }
 
   const hasTools = tools !== undefined && tools.length > 0;
@@ -895,7 +934,7 @@ export async function callProviderCompletion(
 
   const modelResult = resolveProviderModel(descriptor, modelOverride, modelContext);
   if (modelResult.isFailure()) {
-    return fail(modelResult.message);
+    return failWithDetail(modelResult.message);
   }
   const model = modelResult.value;
 
@@ -910,7 +949,7 @@ export async function callProviderCompletion(
         resolveGeminiModelThinking(descriptor, model)
       );
       if (mergeResult.isFailure()) {
-        return fail(mergeResult.message);
+        return failWithDetail(mergeResult.message);
       }
       resolvedThinking = mergeResult.value.resolved;
       const conflictResult = checkTemperatureConflict(
@@ -921,13 +960,13 @@ export async function callProviderCompletion(
         temperatureAcceptedWithThinking(descriptor, model)
       );
       if (conflictResult.isFailure()) {
-        return fail(conflictResult.message);
+        return failWithDetail(conflictResult.message);
       }
     }
   }
   const samplingResult = checkSamplingParams(descriptor, model, temperature, resolvedThinking);
   if (samplingResult.isFailure()) {
-    return fail(samplingResult.message);
+    return failWithDetail(samplingResult.message);
   }
 
   // Resolved against the CONCRETE model, after resolveProviderModel — passing an
@@ -951,7 +990,7 @@ export async function callProviderCompletion(
     { providerId: wireProviderId, model }
   );
   if (structuredResult.isFailure()) {
-    return fail(structuredResult.message);
+    return failWithDetail(structuredResult.message);
   }
   const resolvedStructured = structuredResult.value;
 
@@ -966,7 +1005,7 @@ export async function callProviderCompletion(
       (system ?? '').toLowerCase().includes('json') ||
       messages.some((m) => m.content.toLowerCase().includes('json'));
     if (!mentionsJson) {
-      return fail(
+      return failWithDetail(
         `provider '${descriptor.id}': json-object structured output requires the word 'json' to ` +
           `appear in the system prompt or a message — OpenAI rejects the request otherwise. Mention ` +
           `it, or use structuredOutput: { mode: 'schema', schema } which carries no such rule`
@@ -1073,7 +1112,7 @@ export async function callProviderCompletion(
     /* c8 ignore next 4 - defensive coding: exhaustive switch guaranteed by TypeScript */
     default: {
       const _exhaustive: never = descriptor.apiFormat;
-      return fail(`unsupported API format: ${String(_exhaustive)}`);
+      return failWithDetail(`unsupported API format: ${String(_exhaustive)}`);
     }
   }
 }

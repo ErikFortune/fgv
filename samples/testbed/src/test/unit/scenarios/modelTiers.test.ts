@@ -131,14 +131,14 @@ describe('resolveTierResolutions', () => {
     );
   });
 
-  test('resolves xAI base/advanced directly and marks a frontier request as cascaded to flagship', () => {
+  test('resolves every xAI tier directly; frontier has its own alias on grok-4.7', () => {
     expect(resolveTierResolutions(xai, ['base', 'advanced', 'frontier'])).toSucceedAndSatisfy(
       (resolutions) => {
         expect(resolutions).toEqual([
           { tier: 'base', alias: '@xai-grok:standard', concrete: 'grok-4.3', cascaded: false },
           { tier: 'advanced', alias: '@xai-grok:flagship', concrete: 'grok-4.7', cascaded: false },
-          // frontier has no key → resolves to the advanced (flagship) alias, flagged cascaded.
-          { tier: 'frontier', alias: '@xai-grok:flagship', concrete: 'grok-4.7', cascaded: true }
+          // frontier has its own key; grok-5-beta heads its probe ladder, not its target.
+          { tier: 'frontier', alias: '@xai-grok:frontier', concrete: 'grok-4.7', cascaded: false }
         ]);
       }
     );
@@ -1530,7 +1530,7 @@ describe('model-tier scenarios', () => {
     expect(result).toSucceedAndSatisfy((report: string) => {
       expect(report).toMatch(/=== xai-grok model-tier canary ===/);
       expect(report).toMatch(/@xai-grok:standard -> grok-4\.3\b/);
-      expect(report).toMatch(/@xai-grok:flagship -> grok-4\.7 \(cascaded from a lower tier\)/);
+      expect(report).toMatch(/@xai-grok:frontier -> grok-4\.7\b/);
       expect(report).toMatch(/\[PASS\] image\s+@xai-grok:imagine -> grok-imagine-image-2\.0\b/);
       expect(report).toMatch(/\[PENDING\] advanced effort=none\s+grok-4\.7/);
       expect(report).toMatch(/\[PENDING\] image\s+grok-imagine-image-2\.0/);

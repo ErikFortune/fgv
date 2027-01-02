@@ -151,6 +151,30 @@ export {
 } from './completionClient';
 
 export {
+  type AiCallFailureKind,
+  aiCallFailureKinds,
+  type IAiCallFailure,
+  type IAiProviderErrorBody
+} from './http';
+
+export {
+  type IAiUnavailableModelErrorRule,
+  type IModelLadderMap,
+  type IModelProbeStep,
+  type IModelSelection,
+  type IModelSelectionFailure,
+  type ISelectAvailableModelParams,
+  MODEL_PROBE_MAX_TOKENS,
+  type ModelProbeOutcome,
+  type ModelSelectionFailureReason,
+  modelProbeOutcomes,
+  modelSelectionFailureReasons,
+  selectAvailableModel,
+  type UnavailableModelOutcome,
+  unavailableModelOutcomes
+} from './modelSelection';
+
+export {
   callProviderImageGeneration,
   callProxiedImageGeneration,
   type IProviderImageGenerationParams

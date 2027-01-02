@@ -447,7 +447,7 @@ async function callXaiImageGeneration(
   /* c8 ignore next 1 - optional logger */
   logger?.info(`xAI image generation: model=${config.model}, n=${resolved.n}`);
   const fetched = await fetchJson(`${config.baseUrl}/images/generations`, headers, body, logger, signal);
-  return fetched.onSuccess((json) => normalizeXaiImageResponse(json, capability));
+  return fetched.asResult.onSuccess((json) => normalizeXaiImageResponse(json, capability));
 }
 
 /**
@@ -490,7 +490,7 @@ async function callGeminiImageOutGeneration(
 
   /* c8 ignore next 1 - optional logger */
   logger?.info(`Gemini image-out: model=${config.model}, refs=${refs.length}`);
-  return (await fetchJson(url, headers, body, logger, signal)).onSuccess((json) =>
+  return (await fetchJson(url, headers, body, logger, signal)).asResult.onSuccess((json) =>
     geminiImageOutResponse
       .validate(json)
       .withErrorFormat((msg) => `Gemini image API response: ${msg}`)
