@@ -115,3 +115,15 @@ Repo-wide, from the repo root in this worktree: `rush install`; `rush rebuild` (
 Git-tracked-symlinks line, no NUL padding); `rush test` (exit 0, 8m12s, 36 completed, same greps 0,
 same single symlinks warning). Both gated the branch as based on 4969e6624; `origin/main` has since
 moved (b79f42dac), so the combined tree is still the orchestrator's to gate.
+
+## Orchestrator review follow-ups (gate-time independent review, no HIGH/MEDIUM)
+
+- LOW — a caller's `AbortSignal.timeout(ms)` was documented as `transient` but surfaces as
+  `aborted` (the caller's signal fired). Docs now say so; behaviour unchanged.
+- LOW — the walk relied on the next `fetch` rejecting to honour an abort between candidates. The
+  loop now checks the signal before each candidate and stops as `aborted` with the trail so far;
+  tests cover an already-fired signal, an abort during a call, and an abort between candidates.
+- LOW, accepted (decision 3) — xAI's rules match status only, so a 404 from a gateway or a
+  403 for billing could walk the ladder and end `exhausted`; the walk still only succeeds on a real
+  answer. Replace with a code-based rule once a live xAI error body is captured.
+- NIT — the README now says a derived ladder can end on a lower tier's model.

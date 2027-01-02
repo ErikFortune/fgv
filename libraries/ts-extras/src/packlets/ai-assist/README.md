@@ -390,6 +390,8 @@ if (selection.isSuccess()) {
 
 - **The ladder.** By default, every model the `tier` cascade falls back through (`frontier →
   advanced → base`), best first, with each alias expanded through the descriptor's `modelLadders`.
+  So the probe can end on a lower tier's model: `advanced` on Anthropic tries both Opus models,
+  then Sonnet.
   A ladder may start *above* its alias target: the target is the best model every account reaches,
   the ladder head the best any account might. `@xai-grok:frontier` targets `grok-4.7` and its ladder
   is `['grok-5-beta', 'grok-4.7']`; `@anthropic:opus` targets `claude-opus-5-6`, ladder

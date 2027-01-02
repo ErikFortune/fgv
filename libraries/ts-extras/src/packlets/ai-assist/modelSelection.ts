@@ -74,9 +74,10 @@ export type ModelProbeOutcome = StringOneOf<typeof modelProbeOutcomes>;
  * Why {@link AiAssist.selectAvailableModel} chose no model.
  *
  * @remarks
- * - `'transient'` — a network failure, a timeout, or a 408 / 409 / 429 / 5xx answer. Load never
- *   moves the probe down the ladder.
- * - `'aborted'` — the caller's signal fired.
+ * - `'transient'` — a network failure or a 408 / 409 / 429 / 5xx answer. Load never moves the probe
+ *   down the ladder.
+ * - `'aborted'` — the caller's signal fired, including a timeout the caller set as
+ *   `AbortSignal.timeout(ms)`.
  * - `'unauthenticated'` — a 401; no other candidate would succeed either.
  * - `'rejected-request'` — the request was refused before the wire (the ladder or a candidate did
  *   not resolve, the endpoint was unusable), or the provider answered with an error no rule
@@ -215,7 +216,10 @@ export interface ISelectAvailableModelParams {
   readonly verifiedEndpoint?: IAiVerifiedEndpoint;
   /** Receives one `info` line per candidate. */
   readonly logger?: Logging.ILogger;
-  /** Cancels the probe. A timeout is `AbortSignal.timeout(ms)`. */
+  /**
+   * Cancels the probe, between candidates as well as during a call. A timeout is
+   * `AbortSignal.timeout(ms)`, and ends the probe as `'aborted'`.
+   */
   readonly signal?: AbortSignal;
 }
 
@@ -407,6 +411,14 @@ export async function selectAvailableModel(
 
   const trail: IModelProbeStep[] = [];
   for (const model of ladder) {
+    if (params.signal?.aborted === true) {
+      logger?.info(`model probe: aborted before ${model}`);
+      return failWithDetail(`model probe: aborted before ${model}`, {
+        reason: 'aborted',
+        trail: [...trail],
+        candidate: model
+      });
+    }
     // Sequential by design: a parallel walk would pay for answers from models that are not chosen.
     const result = await callProviderCompletion({
       descriptor,

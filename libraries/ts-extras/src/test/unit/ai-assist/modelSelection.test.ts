@@ -472,10 +472,25 @@ describe('selectAvailableModel', () => {
       expect(result.detail).toEqual({ reason: 'rejected-request', trail: [] });
     });
 
-    test('a fired abort signal stops the probe as aborted and reaches the call', async () => {
+    test('an already-fired abort signal stops the probe before any call', async () => {
       const controller = new AbortController();
       controller.abort();
-      const result = await probeOnce(anthropic, new Error('This operation was aborted'), {
+      const result = await probeOnce(anthropic, new Error('unused'), { signal: controller.signal });
+      expect(result).toFailWith(/^model probe: aborted before claude-opus-5-6$/);
+      expect(result.detail).toEqual({ reason: 'aborted', trail: [], candidate: 'claude-opus-5-6' });
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    test('an abort during a call reaches the call and stops the probe as aborted', async () => {
+      const controller = new AbortController();
+      (global.fetch as jest.Mock).mockImplementationOnce(async () => {
+        controller.abort();
+        throw new Error('This operation was aborted');
+      });
+      const result = await AiAssist.selectAvailableModel({
+        descriptor: anthropic,
+        apiKey: 'k',
+        tier: 'frontier',
         signal: controller.signal
       });
       expect(result).toFailWith(/\(aborted\): AI API request failed: This operation was aborted/);
@@ -484,7 +499,31 @@ describe('selectAvailableModel', () => {
       expect(global.fetch).toHaveBeenCalledTimes(1);
     });
 
-    test('a network failure or timeout is transient and never moves down', async () => {
+    test('an abort between candidates stops the walk before the next call', async () => {
+      const controller = new AbortController();
+      const logger = new Logging.InMemoryLogger('detail');
+      (global.fetch as jest.Mock).mockImplementationOnce(async () => {
+        controller.abort();
+        return httpError(404, ANTHROPIC_NOT_FOUND_404);
+      });
+      const result = await AiAssist.selectAvailableModel({
+        descriptor: anthropic,
+        apiKey: 'k',
+        tier: 'frontier',
+        signal: controller.signal,
+        logger
+      });
+      expect(result).toFailWith(/^model probe: aborted before claude-opus-5-5$/);
+      expect(logger.logged).toContain('model probe: aborted before claude-opus-5-5');
+      expect(result.detail).toMatchObject({
+        reason: 'aborted',
+        candidate: 'claude-opus-5-5',
+        trail: [{ model: 'claude-opus-5-6', outcome: 'not-found' }]
+      });
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    test('a network failure is transient and never moves down', async () => {
       const result = await probeOnce(anthropic, new Error('fetch failed'));
       expect(result.detail).toEqual({
         reason: 'transient',
