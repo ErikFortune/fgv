@@ -20,7 +20,15 @@
  * SOFTWARE.
  */
 
-import { Result, succeed, fail, DetailedResult, succeedWithDetail, Logging } from '@fgv/ts-utils';
+import {
+  Result,
+  succeed,
+  fail,
+  DetailedResult,
+  succeedWithDetail,
+  Logging,
+  captureAsyncResult
+} from '@fgv/ts-utils';
 import { FileTree } from '@fgv/ts-json-base';
 import { FileSystemDirectoryHandle, FileSystemFileHandle } from '../file-api-types';
 
@@ -77,8 +85,13 @@ export class FileSystemAccessTreeAccessors<TCT extends string = string>
 {
   private readonly _handles: Map<string, FileSystemFileHandle>;
   private readonly _rootDir: FileSystemDirectoryHandle;
-  private readonly _dirtyFiles: Set<string>;
-  private readonly _pendingDeletions: Set<string>;
+  /** Files saved locally and not yet written, each with the number of its latest change. */
+  private readonly _dirtyFiles: Map<string, number>;
+  /** Files deleted locally and not yet removed from disk, each with the number of its latest change. */
+  private readonly _pendingDeletions: Map<string, number>;
+  private _lastChange: number = 0;
+  /** Settles once every disk operation started so far has ended. */
+  private _diskQueue: Promise<unknown> = Promise.resolve();
   private readonly _autoSync: boolean;
   private readonly _hasWritePermission: boolean;
   private readonly _logger: Logging.LogReporter<unknown>;
@@ -101,21 +114,17 @@ export class FileSystemAccessTreeAccessors<TCT extends string = string>
     super(files, params);
     this._rootDir = rootDir;
     this._handles = handles;
-    this._dirtyFiles = new Set();
-    this._pendingDeletions = new Set();
+    this._dirtyFiles = new Map();
+    this._pendingDeletions = new Map();
     /* c8 ignore next 3 - intermittent branch coverage: ?? fallback branches in constructor */
     this._autoSync = params?.autoSync ?? false;
     this._hasWritePermission = hasWritePermission;
     this._logger = params?.logger ?? new Logging.LogReporter<unknown>();
   }
 
-  private async _runAutoSyncTask(
-    path: string,
-    operation: 'save' | 'delete',
-    action: () => Promise<Result<void>>
-  ): Promise<void> {
+  private async _runAutoSyncTask(path: string, operation: 'save' | 'delete'): Promise<void> {
     try {
-      const result = await action();
+      const result = await this._syncPath(path);
       if (result.isFailure()) {
         this._logger.error(`Auto-${operation} failed for ${path}: ${result.message}`);
       }
@@ -323,36 +332,75 @@ export class FileSystemAccessTreeAccessors<TCT extends string = string>
 
   /**
    * Implements `FileTree.IPersistentFileTreeAccessors.syncToDisk`
+   *
+   * @remarks
+   * Includes changes made while it runs, and waits for automatic syncs that are still
+   * running. A file that fails does not stop the others: it stays dirty, and is not tried
+   * again until the next sync, even if it changes before this one ends.
    */
   public async syncToDisk(): Promise<Result<void>> {
     if (!this._hasWritePermission) {
       return fail('Write permission not granted - cannot sync to disk');
     }
 
-    const errors: string[] = [];
+    const failures = new Map<string, string>();
+    const nextPath = (): string | undefined =>
+      [...this._pendingDeletions.keys(), ...this._dirtyFiles.keys()].find((path) => !failures.has(path));
 
-    // Process pending deletions from disk
-    for (const path of this._pendingDeletions) {
-      const deleteResult = await this._deleteFileFromDisk(path);
-      if (deleteResult.isFailure()) {
-        errors.push(`delete ${path}: ${deleteResult.message}`);
+    for (let path = nextPath(); path !== undefined; path = nextPath()) {
+      const prefix = this._pendingDeletions.has(path) ? `delete ${path}` : path;
+      const result = await this._syncPath(path);
+      if (result.isFailure()) {
+        failures.set(path, `${prefix}: ${result.message}`);
       }
     }
 
-    for (const path of this._dirtyFiles) {
-      const syncResult = await this._syncFile(path);
-      if (syncResult.isFailure()) {
-        errors.push(`${path}: ${syncResult.message}`);
-      }
-    }
+    return failures.size > 0
+      ? fail(`Failed to sync ${failures.size} file(s):\n${[...failures.values()].join('\n')}`)
+      : succeed(undefined);
+  }
 
-    if (errors.length > 0) {
-      return fail(`Failed to sync ${errors.length} file(s):\n${errors.join('\n')}`);
-    }
+  /**
+   * Brings one file on disk up to date, after any disk operation that is already running.
+   * Does nothing if that has happened by the time its turn comes.
+   * @param path - The path of the file.
+   * @returns Promise resolving to success or failure.
+   * @internal
+   */
+  private async _syncPath(path: string): Promise<Result<void>> {
+    const operation = this._diskQueue.then(() =>
+      this._pendingDeletions.has(path)
+        ? this._syncChange(path, this._pendingDeletions, () => this._deleteFileFromDisk(path))
+        : this._syncChange(path, this._dirtyFiles, () => this._syncFile(path))
+    );
+    this._diskQueue = operation.catch(() => undefined);
+    return operation;
+  }
 
-    this._pendingDeletions.clear();
-    this._dirtyFiles.clear();
-    return succeed(undefined);
+  /**
+   * Carries out one pending change, and forgets it only if it succeeded and the file was
+   * not changed again in the meantime.
+   * @param path - The path of the file.
+   * @param pending - The pending changes that this one belongs to.
+   * @param action - Carries out the change on disk.
+   * @returns Promise resolving to success or failure.
+   * @internal
+   */
+  private async _syncChange(
+    path: string,
+    pending: Map<string, number>,
+    action: () => Promise<Result<void>>
+  ): Promise<Result<void>> {
+    const change = pending.get(path);
+    if (change === undefined) {
+      return succeed(undefined);
+    }
+    const result = await action();
+    if (result.isSuccess() && pending.get(path) === change) {
+      pending.delete(path);
+    }
+    // A failure no longer matters if a save was overtaken by a deletion, or the reverse.
+    return pending.has(path) ? result : succeed(undefined);
   }
 
   /**
@@ -366,7 +414,7 @@ export class FileSystemAccessTreeAccessors<TCT extends string = string>
    * Implements `FileTree.IPersistentFileTreeAccessors.getDirtyPaths`
    */
   public getDirtyPaths(): string[] {
-    return [...Array.from(this._dirtyFiles), ...Array.from(this._pendingDeletions)];
+    return [...this._dirtyFiles.keys(), ...this._pendingDeletions.keys()];
   }
 
   /**
@@ -379,10 +427,10 @@ export class FileSystemAccessTreeAccessors<TCT extends string = string>
       this._handles.delete(path);
 
       if (this._hasWritePermission) {
-        this._pendingDeletions.add(path);
+        this._pendingDeletions.set(path, ++this._lastChange);
 
         if (this._autoSync) {
-          this._runAutoSyncTask(path, 'delete', () => this._deleteFileFromDisk(path)).catch(() => undefined);
+          this._runAutoSyncTask(path, 'delete').catch(() => undefined);
         }
       }
     }
@@ -397,12 +445,16 @@ export class FileSystemAccessTreeAccessors<TCT extends string = string>
     const result = super.saveFileContents(path, contents);
 
     if (result.isSuccess() && this._hasWritePermission) {
-      this._dirtyFiles.add(path);
+      // Writing the file replaces whatever is on disk, so there is nothing left to delete first.
+      this._pendingDeletions.delete(path);
+      // Move it to the end, so that a file that keeps changing does not hold up the others.
+      this._dirtyFiles.delete(path);
+      this._dirtyFiles.set(path, ++this._lastChange);
 
       // Auto-sync if enabled
       if (this._autoSync) {
         // Fire and log-on-failure; don't block the save path.
-        this._runAutoSyncTask(path, 'save', () => this._syncFile(path)).catch(() => undefined);
+        this._runAutoSyncTask(path, 'save').catch(() => undefined);
       }
     }
 
@@ -476,11 +528,27 @@ export class FileSystemAccessTreeAccessors<TCT extends string = string>
       }
 
       await currentDir.removeEntry(filename);
+      // A write that was running when the file was deleted may have added its handle again.
+      this._handles.delete(path);
       return succeed(undefined);
     } catch (error) {
+      if (error instanceof Error && error.name === 'NotFoundError' && (await this._isRootAvailable())) {
+        // Already gone, or never written.
+        this._handles.delete(path);
+        return succeed(undefined);
+      }
       const message = error instanceof Error ? error.message : String(error);
       return fail(`Failed to delete file ${path}: ${message}`);
     }
+  }
+
+  /**
+   * Tests whether the root directory can still be read. If it was moved or its drive was
+   * disconnected, every file in it looks missing.
+   * @internal
+   */
+  private async _isRootAvailable(): Promise<boolean> {
+    return (await captureAsyncResult(() => this._rootDir.entries().next())).isSuccess();
   }
 
   /**

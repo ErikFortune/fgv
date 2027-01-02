@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@fgv/ts-web-extras",
+      "comment": "`FileSystemAccessTreeAccessors` no longer loses track of changes made while it is syncing. A file changed again during a sync is written again before `syncToDisk` returns, instead of being marked clean, and a file stays dirty until its latest contents are on disk. Disk operations run one at a time, so an automatic sync and `syncToDisk` no longer write or delete the same file twice; deleting a file with `autoSync` on and then calling `syncToDisk` used to fail, as did every later sync. Deleting a file that is already gone from disk succeeds. A file is clean once its automatic sync succeeds, and after a failed sync only the files that failed stay dirty.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@fgv/ts-web-extras"
+}
