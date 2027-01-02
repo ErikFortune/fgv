@@ -301,14 +301,19 @@ export function createMockDirectoryHandle(
         }
 
         if (!dirHandle) {
-          throw new Error(`Directory not found: ${dirName}`);
+          throw new DOMException(`Directory not found: ${dirName}`, 'NotFoundError');
         }
 
         return dirHandle;
       },
 
       async removeEntry(name: string, options?: { recursive?: boolean }): Promise<void> {
-        subStructure.delete(name);
+        if (!subStructure.delete(name)) {
+          throw new DOMException(`${name}: no such entry`, 'NotFoundError');
+        }
+        const path = currentPath ? `${currentPath}/${name}` : name;
+        fileHandles.delete(path);
+        delete files[path];
       },
 
       async queryPermission(descriptor?: { mode?: 'read' | 'readwrite' }): Promise<PermissionState> {
