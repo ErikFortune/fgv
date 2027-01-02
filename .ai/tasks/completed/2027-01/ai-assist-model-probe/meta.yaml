@@ -1,0 +1,39 @@
+id: ai-assist-model-probe
+status: shipped
+packages: ['@fgv/ts-extras', '@fgv/testbed']
+prs: [824]
+openPrs: []
+opened: 2027-01-02
+closed: 2027-01-02
+summary:
+  intended: >
+    Brief a probe that selects the best model an account can use at or below a starting model by
+    issuing a request and falling back on failure, so models only some accounts reach (Opus 5.6
+    with its retention requirement, Grok 5) can be offered safely; design it, then build it.
+  shipped: >
+    selectAvailableModel walks a descriptor ladder sequentially with one minimal completion per
+    candidate, moving down only on a cited unavailable-model rule and stopping on load, auth,
+    abort or any unrecognised error. callProviderCompletion returns a DetailedResult carrying the
+    HTTP status and parsed error body with unchanged messages. Descriptors gain modelLadders and
+    unavailableModelErrors; xAI gains a frontier tier on grok-4.7 with a grok-5-beta ladder head,
+    and @anthropic:opus a ladder down to claude-opus-5-5.
+  diverged: >
+    The user's first framing was a per-request auto-fallback flag; the brief chose an explicit
+    probe instead. The design's list-models evidence was rejected in favour of live probes, and
+    the build dropped the unreachable unsupported-path reason and made descriptor rules replace
+    the generic 404 rule. Nothing was verified against a live provider.
+  sourceLine: '**Shipped:** `selectAvailableModel` walks a tier''s model ladder best first with one minimal completion per candidate and returns the first model the account can use, moving down only on a cited "this model is unavailable to you" error; `callProviderCompletion` now carries the HTTP status and parsed error body as failure detail, with every message unchanged.'
+  headline: >
+    ai-assist's selectAvailableModel probes a tier's model ladder and returns the best model this
+    account can use, so gated models like Grok 5 and retention-gated Opus 5.6 can be offered safely.
+keywords:
+  - model availability probe
+  - model ladder fallback
+  - gated model access
+  - data retention 400
+  - unavailable model error rules
+  - DetailedResult http status detail
+  - grok-5-beta
+relatedStreams:
+  - id: model-refresh-2027-01
+    relationship: surfaced the need (Opus 5.6 retention, Grok 5 held)

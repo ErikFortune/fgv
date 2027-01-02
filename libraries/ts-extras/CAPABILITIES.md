@@ -79,6 +79,7 @@
 
 <!-- BEGIN GENERATED: recent-additions -->
 
+- **2027-01-02** — ai-assist's selectAvailableModel probes a tier's model ladder and returns the best model this account can use, so gated models like Grok 5 and retention-gated Opus 5.6 can be offered safely. ([#824](https://github.com/ErikFortune/fgv/pull/824))
 - **2027-01-02** — ai-assist's Anthropic tiers now reach Claude Sonnet 5.6 and Opus 5.6; Opus 5.6 needs 30-day data retention, so callers without it should name claude-opus-5-5. ([#822](https://github.com/ErikFortune/fgv/pull/822))
 - **2026-12-18** — ai-assist aliases now reach GPT-6.2 Sol, GPT-6.3 Astra, Gemini 4 Carbon and Gemini Helium; Anthropic and xAI targets were checked and are already current. ([#813](https://github.com/ErikFortune/fgv/pull/813))
 - **2026-11-30** — Nullable enums work on Anthropic JSON outputs: ai-assist respells them as an equivalent anyOf there and leaves every other lane alone. ([#804](https://github.com/ErikFortune/fgv/pull/804))
