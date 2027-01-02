@@ -227,6 +227,26 @@ describe('FileSystemAccessTreeAccessors', () => {
       expect(accessors.isDirty()).toBe(false);
       expect(writtenContent).toBe('modified');
     });
+
+    test('write-back reaches the original handle when filePath is not in canonical form', async () => {
+      let writtenContent = '';
+      const fileHandle = createMockFileHandle(
+        'x.yaml',
+        { content: 'original', type: 'text/plain' },
+        (content) => {
+          writtenContent = content;
+        }
+      );
+
+      const accessors = (
+        await FileSystemAccessTreeAccessors.fromFileHandle(fileHandle, { filePath: '/data//x.yaml' })
+      ).orThrow();
+      accessors.saveFileContents('/data/x.yaml', 'modified').orThrow();
+
+      expect(await accessors.syncToDisk()).toSucceed();
+      expect(accessors.isDirty()).toBe(false);
+      expect(writtenContent).toBe('modified');
+    });
   });
 
   describe('FileApiTreeAccessors.createPersistentFromFile', () => {

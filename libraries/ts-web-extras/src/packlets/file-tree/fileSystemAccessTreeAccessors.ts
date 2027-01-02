@@ -116,7 +116,8 @@ export class FileSystemAccessTreeAccessors<TCT extends string = string>
   ) {
     super(files, params);
     this._rootDir = rootDir;
-    this._handles = handles;
+    // Handles are looked up by the normalized path saves and deletes record, so key them the same way.
+    this._handles = new Map([...handles].map(([path, handle]) => [this.resolveAbsolutePath(path), handle]));
     this._dirtyFiles = new Map();
     this._pendingDeletions = new Map();
     /* c8 ignore next 3 - intermittent branch coverage: ?? fallback branches in constructor */
