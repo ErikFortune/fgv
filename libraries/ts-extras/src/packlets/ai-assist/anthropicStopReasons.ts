@@ -41,6 +41,7 @@ export const ANTHROPIC_SCHEMA_ENFORCEMENT_FAILED: string = 'schema_enforcement_f
 export function anthropicSchemaEnforcementFailedMessage(context: string): string {
   return (
     `${context}: stop_reason '${ANTHROPIC_SCHEMA_ENFORCEMENT_FAILED}' — the output did not meet the ` +
-    'structured-output schema and was discarded. Retry the request; raising maxTokens will not help.'
+    'structured-output schema and was discarded. Retry the request; raising maxTokens will not help. ' +
+    'If it fails again, check that the prompt and the schema ask for the same keys.'
   );
 }

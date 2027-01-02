@@ -75,6 +75,15 @@ below confirmed the shape with a 401 body.
   message naming the stop reason, saying the output did not meet the schema, and that retrying may
   help where raising `maxTokens` will not. The shared constant and message live in
   `anthropicStopReasons.ts`. ai-assist does not retry on its own.
+- **Follow-up, not done here: tools dispatched before a failed stop reason.** In a streaming
+  client-tool round a tool runs as soon as its call has streamed in, before `message_delta` carries
+  the stop reason, so a round that ends in `schema_enforcement_failed` has already run its tools
+  although the docs say not to. The round fails correctly; `executeClientToolTurn` and the README
+  now say so. Holding dispatch until the stop reason arrives would change every streaming tool
+  round and is its own change.
+- **Not done: usage on the failure.** The streaming failure drops the `message_delta` usage. A
+  stream `error` event carries no usage on any path today, so reporting it needs `IAiStreamError`
+  widened; left for that change.
 - **Follow-up, not done here: `refusal`.** The same page says a safety refusal under structured
   outputs is also HTTP 200 with `stop_reason: "refusal"`, and its output "might not match your
   schema, because the refusal message takes precedence over schema constraints". ai-assist still

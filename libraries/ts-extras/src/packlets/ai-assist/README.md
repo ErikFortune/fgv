@@ -403,6 +403,11 @@ What it guarantees:
 - **No tool starts after an abort.** `executeClientToolTurn` checks its signal before the
   `onBeforeToolExecute` gate and again before `execute`; a call it declines is reported as an
   `isError` result saying the turn was aborted.
+- **Tools run before the round's outcome is known.** A tool is dispatched as soon as its call has
+  streamed in, before the provider reports the stop reason. If the round then ends in a stream
+  `error` (for example Anthropic's `schema_enforcement_failed`, whose documented recovery is to
+  discard the response without running its tool calls), the round fails but tools already
+  dispatched have run.
 - **Observer hooks are synchronous.** A hook that throws is logged at `warn` through `logger` and
   does not change the outcome; a hook that aborts the caller's own signal is a caller-driven stop.
 
