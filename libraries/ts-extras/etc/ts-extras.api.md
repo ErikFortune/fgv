@@ -197,6 +197,24 @@ declare namespace AiAssist {
         callProviderCompletion,
         callProxiedCompletion,
         IProviderCompletionParams,
+        AiCallFailureKind,
+        aiCallFailureKinds,
+        IAiCallFailure,
+        IAiProviderErrorBody,
+        IAiUnavailableModelErrorRule,
+        IModelLadderMap,
+        IModelProbeStep,
+        IModelSelection,
+        IModelSelectionFailure,
+        ISelectAvailableModelParams,
+        MODEL_PROBE_MAX_TOKENS,
+        ModelProbeOutcome,
+        ModelSelectionFailureReason,
+        modelProbeOutcomes,
+        modelSelectionFailureReasons,
+        selectAvailableModel,
+        UnavailableModelOutcome,
+        unavailableModelOutcomes,
         callProviderImageGeneration,
         callProxiedImageGeneration,
         IProviderImageGenerationParams,
@@ -293,6 +311,14 @@ const aiAssistSettings: Converter<IAiAssistSettings>;
 //
 // @public
 type AiCacheReportingLevel = 'reads' | 'reads-and-writes';
+
+// Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+//
+// @public
+type AiCallFailureKind = StringOneOf<typeof aiCallFailureKinds>;
+
+// @public
+const aiCallFailureKinds: readonly ["http-status", "network", "aborted", "invalid-body"];
 
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
 //
@@ -492,8 +518,10 @@ function blockPrivateNetworks(options?: IBlockPrivateNetworksGuardOptions): IAdd
 // @public
 function blockPrivateNetworksPolicy(options?: IBlockPrivateNetworksOptions): IAddressPolicy;
 
+// Warning: (ae-forgotten-export) The symbol "CompletionResult" needs to be exported by the entry point index.d.ts
+//
 // @public
-function callProviderCompletion(params: IProviderCompletionParams): Promise<Result<IAiCompletionResponse>>;
+function callProviderCompletion(params: IProviderCompletionParams): Promise<CompletionResult>;
 
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
@@ -1304,6 +1332,16 @@ interface IAiCacheRequest {
     readonly systemBreakpoints?: ReadonlyArray<number>;
 }
 
+// Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+//
+// @public
+interface IAiCallFailure {
+    readonly body?: string;
+    readonly error?: IAiProviderErrorBody;
+    readonly kind: AiCallFailureKind;
+    readonly status?: number;
+}
+
 // @public
 interface IAiClientTool<TParams = unknown> {
     readonly config: IAiClientToolConfig<TParams>;
@@ -1533,6 +1571,8 @@ interface IAiProviderDescriptor {
     readonly label: string;
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
     readonly maxOutputTokens?: ReadonlyArray<IAiMaxOutputTokensCapability>;
+    // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+    readonly modelLadders?: IModelLadderMap;
     readonly needsSecret: boolean;
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
     readonly responsesOnlyModelPrefixes?: ReadonlyArray<string>;
@@ -1561,6 +1601,17 @@ interface IAiProviderDescriptor {
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@fgv/ts-extras" does not have an export "IThinkingConfig"
     // Warning: (ae-unresolved-link) The @link reference could not be resolved: The package "@fgv/ts-extras" does not have an export "IThinkingConfig"
     readonly thinkingRequiredModelPrefixes?: ReadonlyArray<string>;
+    // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+    readonly unavailableModelErrors?: ReadonlyArray<IAiUnavailableModelErrorRule>;
+}
+
+// @public
+interface IAiProviderErrorBody {
+    readonly code?: string;
+    readonly errorCode?: string;
+    readonly message?: string;
+    readonly status?: string;
+    readonly type?: string;
 }
 
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
@@ -1665,6 +1716,20 @@ interface IAiToolEnablement {
     readonly config?: AiServerToolConfig;
     readonly enabled: boolean;
     readonly type: AiServerToolType;
+}
+
+// Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+// Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+//
+// @public
+interface IAiUnavailableModelErrorRule {
+    readonly code?: string;
+    readonly errorCode?: string;
+    readonly id: string;
+    readonly messageIncludes?: string;
+    readonly outcome: UnavailableModelOutcome;
+    readonly status: number;
+    readonly type?: string;
 }
 
 // @public
@@ -2388,6 +2453,43 @@ interface IModelAliasMap {
 // @public
 type IModelFamilyConfig = IGptImageModelOptions | IGrokImagineModelOptions | IGeminiFlashImageModelOptions | IOtherModelOptions;
 
+// Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+//
+// @public
+interface IModelLadderMap {
+    // (undocumented)
+    readonly [alias: string]: ReadonlyArray<string>;
+}
+
+// @public
+interface IModelProbeStep {
+    readonly message?: string;
+    readonly model: string;
+    readonly outcome: ModelProbeOutcome;
+    // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+    readonly rule?: string;
+    readonly status?: number;
+}
+
+// Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+//
+// @public
+interface IModelSelection {
+    readonly model: string;
+    readonly requested: string;
+    readonly trail: ReadonlyArray<IModelProbeStep>;
+}
+
+// Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+//
+// @public
+interface IModelSelectionFailure {
+    readonly call?: IAiCallFailure;
+    readonly candidate?: string;
+    readonly reason: ModelSelectionFailureReason;
+    readonly trail: ReadonlyArray<IModelProbeStep>;
+}
+
 // @public
 interface IModelSpecMap {
     // (undocumented)
@@ -2759,6 +2861,23 @@ interface ISchemaStructuredOutputRequest {
     // (undocumented)
     readonly onUnsupported?: StructuredOutputFallback;
     readonly schema: JsonSchema.ISchemaValidator<unknown>;
+}
+
+// Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+//
+// @public
+interface ISelectAvailableModelParams {
+    readonly apiKey: string;
+    readonly descriptor: IAiProviderDescriptor;
+    readonly endpoint?: string;
+    readonly ladder?: ReadonlyArray<string>;
+    readonly logger?: Logging.ILogger;
+    // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+    readonly maxTokens?: number;
+    readonly modelOverride?: ModelSpec;
+    readonly signal?: AbortSignal;
+    readonly tier?: 'advanced' | 'frontier';
+    readonly verifiedEndpoint?: IAiVerifiedEndpoint;
 }
 
 // @public
@@ -3188,10 +3307,33 @@ const MIN_SALT_LENGTH: number;
 // @public
 const MODEL_ALIAS_SIGIL: '@';
 
+// @public
+const MODEL_PROBE_MAX_TOKENS: number;
+
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
 //
 // @public
 const MODEL_SPEC_BASE_KEY: ModelSpecKey;
+
+// Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+//
+// @public
+type ModelProbeOutcome = StringOneOf<typeof modelProbeOutcomes>;
+
+// Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+//
+// @public
+const modelProbeOutcomes: readonly ["available", "not-found", "permission-denied", "policy-gated"];
+
+// Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+//
+// @public
+type ModelSelectionFailureReason = StringOneOf<typeof modelSelectionFailureReasons>;
+
+// Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+//
+// @public
+const modelSelectionFailureReasons: readonly ["transient", "aborted", "unauthenticated", "rejected-request", "exhausted"];
 
 // @public (undocumented)
 type ModelSpec = string | IModelSpecMap;
@@ -3637,6 +3779,13 @@ type SecretProvider = (secretName: string) => Promise<Result<Uint8Array>>;
 type SeedDerivableAlgorithm = 'ed25519' | 'x25519';
 
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+// Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+// Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+//
+// @public
+function selectAvailableModel(params: ISelectAvailableModelParams): Promise<DetailedResult<IModelSelection, IModelSelectionFailure>>;
+
+// Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
 //
 // @public
 const SMART_JSON_PROMPT_HINT: string;
@@ -3727,6 +3876,14 @@ function tryDecryptFile<TPayload extends JsonValue = JsonValue, TMetadata = Json
 
 // @public
 const uint8ArrayFromBase64: Converter<Uint8Array>;
+
+// Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
+//
+// @public
+type UnavailableModelOutcome = StringOneOf<typeof unavailableModelOutcomes>;
+
+// @public
+const unavailableModelOutcomes: readonly ["not-found", "permission-denied", "policy-gated"];
 
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
 //

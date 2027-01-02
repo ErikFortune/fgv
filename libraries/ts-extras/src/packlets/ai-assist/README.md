@@ -119,8 +119,9 @@ A tier request walks an **ordered fallback list** and takes the first key presen
 | `base` | `base` | always present |
 
 This is why a provider only needs to declare the tiers it actually differentiates. OpenAI wires all
-three tiers (`frontier` → `gpt-6.3-astra`, which works on chat completions); Anthropic and Gemini omit
-`frontier`, so a `frontier` request cascades to their `advanced` model (opus / pro). (An earlier
+three tiers (`frontier` → `gpt-6.3-astra`, which works on chat completions), and xAI wires
+`frontier` → `@xai-grok:frontier` → `grok-4.7`; Anthropic and Gemini omit `frontier`, so a `frontier`
+request cascades to their `advanced` model (opus / pro). (An earlier
 frontier target `gpt-5.5-pro` is Responses-API-only; it remains reachable via `modelOverride` and is
 routed to the Responses API via `responsesOnlyModelPrefixes`.)
 `image`/`embedding` are unaffected — they keep their flat `modality → base` behavior.
@@ -153,11 +154,13 @@ there is no 2-D selection and no competition between the axes.
 
 ¹ **`claude-opus-5-6` requires 30-day data retention.** Anthropic returns a 400 for every request
 from an organization without 30-day retention (or qualifying zero-data-retention terms); Opus 5.5
-has no such requirement. ai-assist cannot see an account's retention setting, so it does not check:
-the provider's 400 text arrives in the failure message (`AI API returned 400: …`). If your
-organization lacks 30-day retention, name `claude-opus-5-5` explicitly — as `modelOverride`, or as
-`defaultModel.advanced` on a descriptor you build — instead of `@anthropic:opus` or the advanced
-and frontier tiers.
+has no such requirement. A plain completion cannot see an account's retention setting, so it does
+not check: the provider's 400 text arrives in the failure message (`AI API returned 400: …`). To
+pick the right model for the account, probe once with
+[`selectAvailableModel`](#model-availability-probe-selectavailablemodel) — it recognizes that 400 and
+walks `@anthropic:opus`'s ladder down to `claude-opus-5-5` — and pin the result. A caller that does
+not probe and lacks 30-day retention should name `claude-opus-5-5` explicitly — as `modelOverride`,
+or as `defaultModel.advanced` on a descriptor you build.
 
 **What moving to these targets changed for callers (2026-11).** Anthropic's base tier
 (`claude-sonnet-5-5`) sends structured output as `output_config.format` rather than a forced tool,
@@ -366,6 +369,64 @@ consumers reference the role alias and never see these numbers. OpenAI and Anthr
 the scheme with the same tier vocabulary (see the cross-provider tier table above). Note the `pro` role
 serves both the `advanced` slot and (via the cascade) `frontier`, which is exactly why alias roles are
 model-line-semantic rather than tier-named — one role can back multiple slots without duplication.
+
+## Model availability probe (`selectAvailableModel`)
+
+An alias says which model a tier *should* use; it cannot say whether **this account** can use it.
+Some models are gated: `claude-opus-5-6` needs 30-day data retention, and `grok-5-beta` is limited to
+selected enterprise teams. `selectAvailableModel` picks the best model on a ladder that the account
+can actually use:
+
+```typescript
+const selection = await AiAssist.selectAvailableModel({ descriptor, apiKey, tier: 'frontier' });
+if (selection.isSuccess()) {
+  // Pin it: pass selection.value.model as modelOverride on later calls.
+  const pinned: string = selection.value.model; // e.g. 'claude-opus-5-5'
+  // selection.value.trail: every candidate tried, and why each lower one was reached
+} else {
+  // selection.detail?.reason: 'transient' | 'aborted' | 'unauthenticated' | 'rejected-request' | 'exhausted'
+}
+```
+
+- **The ladder.** By default, every model the `tier` cascade falls back through (`frontier →
+  advanced → base`), best first, with each alias expanded through the descriptor's `modelLadders`.
+  A ladder may start *above* its alias target: the target is the best model every account reaches,
+  the ladder head the best any account might. `@xai-grok:frontier` targets `grok-4.7` and its ladder
+  is `['grok-5-beta', 'grok-4.7']`; `@anthropic:opus` targets `claude-opus-5-6`, ladder
+  `['claude-opus-5-6', 'claude-opus-5-5']`. Pass `ladder` to probe an explicit list instead (each
+  entry resolves to one id).
+- **The probe.** One minimal completion per candidate (`'Reply with OK.'`, no thinking, no tools,
+  `maxTokens` 64 by default), sequentially, stopping at the first that answers. A provider refuses an
+  unavailable model before inference, so the only request that spends output tokens is the one that
+  succeeds. Any 2xx counts as available, even a body the client cannot read (a capped thinking model
+  may return no text).
+- **Classification.** A candidate is passed over **only** when the error matches one of the
+  descriptor's `unavailableModelErrors` rules (status plus optional `type`, `code`, `errorCode` and
+  message substring, each rule citing its source). Everything else stops the probe: 401 is
+  `unauthenticated`; 408 / 409 / 429 / 5xx and network failures are `transient` (load never moves
+  the probe down); an abort is `aborted`; any other error — including an unrecognized 400 — is
+  `rejected-request`, because it means the request or a rule is wrong. A descriptor with no rules,
+  and any endpoint not verified as the provider's own, gets only a generic `404 → not-found` rule.
+  An account-wide 403 / 404 walks the whole ladder and ends in `exhausted`.
+- **Stateless.** Nothing is cached. Probe at startup or when configuration changes, pin the chosen
+  model, re-probe when you decide to. There is no proxied variant and no per-request fallback.
+
+| provider | rules |
+|---|---|
+| Anthropic | 404 `not_found_error`; 403 `permission_error`; 400 `invalid_request_error` whose message contains "must have data retention enabled" → `policy-gated` |
+| OpenAI | 404 `model_not_found` (the documented 403 is account-wide, so no rule) |
+| Gemini | 404 (the documented 403 causes are project-wide, so no rule) |
+| xAI | 404; 403 |
+| others | generic 404 |
+
+The probe reads the failure detail `callProviderCompletion` now carries: a failure that reached the
+wire has an `IAiCallFailure` detail (`kind`: `'http-status'` with `status`, raw `body` and the parsed
+`error` fields, `'network'`, `'aborted'`, or `'invalid-body'`); a failure refused before the wire has
+none. The failure message is unchanged.
+
+**Unverified:** what a team without Grok 5 access receives (xAI documents no body); whether
+`grok-5-beta` is served on `api.x.ai` at all (its docs use `api.grok.com` — if not, the probe sees a
+404 and falls to `grok-4.7`); and whether a 64-token cap is accepted by every thinking model.
 
 ## Client-tool loops
 

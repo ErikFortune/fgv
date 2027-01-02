@@ -134,6 +134,7 @@ export interface IAiUnavailableModelErrorRule {
  * @public
  */
 export interface IModelLadderMap {
+  /** The candidate model ids (or aliases) for `alias`, best first. */
   readonly [alias: string]: ReadonlyArray<string>;
 }
 

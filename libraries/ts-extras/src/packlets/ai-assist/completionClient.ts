@@ -882,11 +882,17 @@ async function callGeminiCompletion(
  * Calls the appropriate chat completion API for a given provider. Routes by
  * `apiFormat`: `'openai'` (xAI/OpenAI/Groq/Mistral — switches to Responses API
  * when tools are set), `'anthropic'`, or `'gemini'`.
+ *
+ * @remarks
+ * A failure that reached the wire carries an {@link AiAssist.IAiCallFailure} detail saying how it
+ * failed (a non-2xx status with its body, a network failure, an abort, or a 2xx body the adapter
+ * could not read); a failure refused before any request was sent carries none. The failure message
+ * is the same either way.
  * @public
  */
 export async function callProviderCompletion(
   params: IProviderCompletionParams
-): Promise<CompletionResult> {
+): Promise<DetailedResult<IAiCompletionResponse, IAiCallFailure>> {
   const {
     descriptor,
     apiKey,
