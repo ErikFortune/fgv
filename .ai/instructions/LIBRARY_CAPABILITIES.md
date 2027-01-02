@@ -209,6 +209,7 @@ markers.*
 
 <!-- BEGIN GENERATED: recent-additions -->
 
+- **2027-01-02** — ai-assist's Anthropic tiers now reach Claude Sonnet 5.6 and Opus 5.6; Opus 5.6 needs 30-day data retention, so callers without it… ([#822](https://github.com/ErikFortune/fgv/pull/822)) · `ts-extras` `testbed`
 - **2026-12-18** — ai-assist aliases now reach GPT-6.2 Sol, GPT-6.3 Astra, Gemini 4 Carbon and Gemini Helium; Anthropic and xAI targets were checked… ([#813](https://github.com/ErikFortune/fgv/pull/813)) · `ts-extras` `testbed`
 - **2026-12-17** — Agent-memory ingest takes caller preconditions: a record that moved since the caller read it becomes a conflict, not a silent… ([#809](https://github.com/ErikFortune/fgv/pull/809)) · `ts-agent-memory`
 - **2026-11-30** — Agent-memory ingest no longer scans the vault per item: 0.7 ms per claim at 5 000 claims, down from 19 s. ([#803](https://github.com/ErikFortune/fgv/pull/803)) · `ts-agent-memory` `ts-json-base`
@@ -218,8 +219,7 @@ markers.*
 - **2026-11-11** — ai-assist's @anthropic:fable alias now reaches Claude Fable 5.2, and Fable 5.2 and Mythos 5.2 get JSON-outputs structured output… ([#773](https://github.com/ErikFortune/fgv/pull/773)) · `ts-extras` `testbed`
 - **2026-11-11** — ai-assist sends Gemini's thinkingLevel from a declared per-model table — 'none' is minimal on Flash-Lite — and @google-gemini:pro… ([#775](https://github.com/ErikFortune/fgv/pull/775)) · `ts-extras` `testbed`
 - **2026-11-11** — ai-assist sends temperature 1 beside a reasoning effort on GPT-6 Luna and refuses any other value while it reasons, from a declared… ([#776](https://github.com/ErikFortune/fgv/pull/776)) · `ts-extras` `testbed`
-- **2026-11-11** — ai-assist sends max_completion_tokens to Groq and xAI, refuses a hand-built 'none' effort on models that cannot turn thinking off… ([#774](https://github.com/ErikFortune/fgv/pull/774)) · `ts-extras` `ts-extras-mcp` `ts-res-cli` `testbed`
 
-*Showing the 10 most recent of 94. Per-package history is in each `CAPABILITIES.md`.*
+*Showing the 10 most recent of 95. Per-package history is in each `CAPABILITIES.md`.*
 
 <!-- END GENERATED: recent-additions -->

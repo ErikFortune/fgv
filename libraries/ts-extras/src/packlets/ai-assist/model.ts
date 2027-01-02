@@ -1557,25 +1557,26 @@ export interface IAiImageGenerationResponse {
  * Model IDs for Anthropic thinking-capable models.
  *
  * @remarks
- * Only thinking-capable lines are listed. The non-tier `@anthropic:haiku` alias (reachable via
- * `modelOverride` only) is deliberately omitted — it is not documented as thinking-capable, so
- * naming it in a thinking-model filter would be misleading. The Fable ids (`claude-fable-5-2` is the
+ * Only thinking-capable lines are listed, and only ids Anthropic still serves: `claude-sonnet-4-5`
+ * was retired on 2026-11-30 and is not listed. `claude-haiku-5-5` (the non-tier `@anthropic:haiku`
+ * alias) is an adaptive-thinking model and is listed; `claude-haiku-4-5` is not. The Fable ids (`claude-fable-5-2` is the
  * `@anthropic:fable` non-tier alias, reachable via `modelOverride`) are thinking-capable, so they are
  * listed; so are `claude-mythos-5-1` and `claude-mythos-5-2`, which no alias reaches but which are
  * documented adaptive-thinking models (covered by `adaptiveThinkingModelPrefixes`).
  * @public
  */
 export type AnthropicThinkingModelNames =
-  | 'claude-sonnet-4-5'
   | 'claude-sonnet-4-6'
   | 'claude-sonnet-5'
   | 'claude-sonnet-5-5'
+  | 'claude-sonnet-5-6'
   | 'claude-haiku-5-5'
   | 'claude-opus-4-6'
   | 'claude-opus-4-7'
   | 'claude-opus-4-8'
   | 'claude-opus-5'
   | 'claude-opus-5-5'
+  | 'claude-opus-5-6'
   | 'claude-fable-5'
   | 'claude-fable-5-1'
   | 'claude-fable-5-2'

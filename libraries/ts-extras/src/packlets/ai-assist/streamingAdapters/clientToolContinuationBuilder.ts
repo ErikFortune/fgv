@@ -745,6 +745,13 @@ export interface IExecuteClientToolTurnResult {
  * its `client-tool-call-done` / `client-tool-result` pair, with an `isError`
  * result saying the turn was aborted. A tool already running is handed the
  * signal and may stop early; one that ignores it runs to completion.
+ *
+ * **Tools run before the turn's outcome is known.** A tool is dispatched as soon as its call has
+ * streamed in, which is before the provider reports the stop reason. If the turn then ends in a
+ * stream `error` — for example Anthropic's `schema_enforcement_failed`, whose documented recovery
+ * is to discard the response and not run its tool calls — `nextTurn` fails, but any tool already
+ * dispatched has run. Make tools whose side effects matter idempotent, or gate them with
+ * `onBeforeToolExecute`.
  * - After stream completion: builds the per-provider continuation (or
  *   `{ continuation: undefined }` when no tool calls occurred) and resolves
  *   `nextTurn`.

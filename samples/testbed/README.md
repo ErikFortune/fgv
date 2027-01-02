@@ -170,8 +170,11 @@ The probe families:
 
 - **Thinking** (`effort=none` / `effort=low`, on every tier and extra model): `'none'` on a
   thinking-required model is sent as `'low'`; elsewhere it turns thinking off (on Anthropic,
-  `thinking: {type: 'disabled'}`, or the model's own value — `between_tools` on `claude-sonnet-5-5`).
-  Both must answer.
+  `thinking: {type: 'disabled'}`, or the model's own value — `between_tools` on `claude-sonnet-5-5`,
+  which no tier reaches since the 2027-01 rotation). Both must answer.
+- **Data retention** (Anthropic advanced and frontier): `claude-opus-5-6` returns a 400 unless the
+  organization has 30-day data retention. On a key without it, every row on that id fails with the
+  provider's retention text; that is the account's condition, not a library defect.
 - **Strict none** (`none+fail`): refused locally on a thinking-required model, answered on any other.
   Each thinking-required model, and each model with its own off value, also gets a `none raw` row
   that bypasses the library, sends the provider's default off value, and must be the provider's 400.

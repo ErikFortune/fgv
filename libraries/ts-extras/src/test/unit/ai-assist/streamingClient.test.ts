@@ -149,6 +149,7 @@ function anthropicSse(parts: {
   textDeltas?: ReadonlyArray<string>;
   searchToolUse?: boolean;
   truncated?: boolean;
+  stopReason?: string;
   errorMessage?: string;
 }): string[] {
   const events: string[] = [];
@@ -178,10 +179,11 @@ function anthropicSse(parts: {
     events.push(`event: error\ndata: ${JSON.stringify({ error: { message: parts.errorMessage } })}\n\n`);
     return events;
   }
-  if (parts.truncated) {
+  const stopReason = parts.truncated ? 'max_tokens' : parts.stopReason;
+  if (stopReason !== undefined) {
     events.push(
       `event: message_delta\ndata: ${JSON.stringify({
-        delta: { stop_reason: 'max_tokens' }
+        delta: { stop_reason: stopReason }
       })}\n\n`
     );
   }
@@ -1094,6 +1096,23 @@ describe('callProviderCompletionStream', () => {
       const events = await collect(result.value);
       const done = events[events.length - 1] as AiAssist.IAiStreamDone;
       expect(done.truncated).toBe(true);
+    });
+
+    test('emits a terminal error event when stop_reason is schema_enforcement_failed', async () => {
+      mockSseResponse(anthropicSse({ textDeltas: ['{"name":'], stopReason: 'schema_enforcement_failed' }));
+      const result = await AiAssist.callProviderCompletionStream({
+        descriptor,
+        apiKey: 'sk',
+        ...TEST_PROMPT.toRequest()
+      });
+      if (!result.isSuccess()) throw new Error('expected success');
+      const events = await collect(result.value);
+      const last = events[events.length - 1];
+      expect(last.type).toBe('error');
+      expect((last as AiAssist.IAiStreamError).message).toMatch(
+        /stop_reason 'schema_enforcement_failed'.*raising maxTokens will not help/
+      );
+      expect(events.some((e) => e.type === 'done')).toBe(false);
     });
 
     test('emits a terminal error event on error event', async () => {

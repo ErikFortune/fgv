@@ -68,19 +68,31 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     apiFormat: 'anthropic',
     baseUrl: 'https://api.anthropic.com/v1',
     defaultModel: {
-      base: '@anthropic:sonnet', // claude-sonnet-5-5 (was claude-sonnet-5; before that 'claude-sonnet-4-5-20250929')
-      advanced: '@anthropic:opus' // claude-opus-5-5
+      base: '@anthropic:sonnet', // claude-sonnet-5-6 (was claude-sonnet-5-5; before that claude-sonnet-5)
+      advanced: '@anthropic:opus' // claude-opus-5-6 (was claude-opus-5-5)
       // no frontier key → a frontier request cascades advanced → opus (see resolveModel)
     },
     aliases: {
-      // base tier (was claude-sonnet-5, same price and still Active, retirement not sooner than
-      // 2027-06-30). claude-sonnet-5-5 rejects a forced tool_choice, so it is on the
-      // `anthropic-output-format` line below.
-      '@anthropic:sonnet': 'claude-sonnet-5-5',
-      // advanced tier (was claude-opus-5, held there in 2026-09 because claude-opus-5-5 400s on a
-      // forced tool_choice; rotated once `anthropic-output-format` below gave it a non-forcing
-      // structured-output mechanism. claude-opus-5 stays Active, retirement not sooner than 2027-07-24)
-      '@anthropic:opus': 'claude-opus-5-5',
+      // base tier (was claude-sonnet-5-5, same price and still Active, retirement not sooner than
+      // 2027-09-28; before that claude-sonnet-5). claude-sonnet-5-6 (released 2026-12-21) rejects a
+      // forced tool_choice, so it is on the `anthropic-output-format` line below, and it cannot turn
+      // thinking off at all: Sonnet 5.5's `between_tools` returns a 400 on it
+      // (https://platform.claude.com/docs/en/models/sonnet-5-6/whats-new-sonnet-5-6, fetched
+      // 2027-01-02). Its default effort is medium, where Sonnet 5.5's was high.
+      '@anthropic:sonnet': 'claude-sonnet-5-6',
+      // advanced tier (was claude-opus-5-5, same price and still Active, retirement not sooner than
+      // 2027-09-22; before that claude-opus-5, held in 2026-09 until `anthropic-output-format` gave
+      // the forced-tool_choice-rejecting line a non-forcing structured-output mechanism).
+      // claude-opus-5-6 (released 2026-12-21) "accepts the same thinking, effort, and tool choice
+      // settings as Claude Opus 5.5".
+      // DATA RETENTION: claude-opus-5-6 "requires 30-day data retention unless your organization is
+      // eligible to use it with zero data retention (ZDR). On the Claude API, a request that doesn't
+      // meet this requirement returns a 400 error" (whats-new-opus-5-6, fetched 2027-01-02). That is
+      // an account property the library cannot see, so nothing here checks it: the provider's 400
+      // text reaches the caller in the failure message. A caller whose organization lacks 30-day
+      // retention should name `claude-opus-5-5` explicitly (as modelOverride or defaultModel.advanced)
+      // rather than use this alias.
+      '@anthropic:opus': 'claude-opus-5-6',
       // NON-tier alias; modelOverride only (was claude-haiku-4-5-20251001, still Active but past its
       // "not sooner than 2026-10-15" retirement date). claude-haiku-5-5 is adaptive-only and accepts
       // a forced tool_choice.
@@ -92,7 +104,7 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
       // 2026-11-11.
       '@anthropic:fable': 'claude-fable-5-2'
       // NOTE: no thinking/image/embedding keys — Anthropic completions are all text; base
-      // (sonnet-5-5) and advanced (opus-5-5) are both thinking-capable, so a thinking-context
+      // (sonnet-5-6) and advanced (opus-5-6) are both thinking-capable, so a thinking-context
       // call flat-falls to base safely.
     },
     supportedTools: ['web_search'],
@@ -102,8 +114,8 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     // Claude 5 family requires the adaptive thinking wire shape (thinking.type: 'adaptive' +
     // output_config.effort) and 400s on the legacy thinking.type: 'enabled' + budget_tokens
     // shape; see AiAssist.isAdaptiveThinkingModel. The dash-bounded match also covers
-    // claude-opus-5-5, claude-fable-5-1, claude-fable-5-2, claude-mythos-5-2 and claude-sonnet-5-5,
-    // which are adaptive-only as well (Fable 5.2 and Mythos 5.2: "`thinking: {"type": "enabled"}` with
+    // claude-opus-5-5, claude-opus-5-6, claude-fable-5-1, claude-fable-5-2, claude-mythos-5-2,
+    // claude-sonnet-5-5 and claude-sonnet-5-6, which are adaptive-only as well (Fable 5.2 and Mythos 5.2: "`thinking: {"type": "enabled"}` with
     // `budget_tokens` and `thinking: {"type": "disabled"}` both return a 400 error",
     // https://platform.claude.com/docs/en/models/fable-5-2/whats-new-fable-5-2, fetched 2026-11-11).
     // claude-haiku-5-5 ("Manual extended thinking returns an error",
@@ -138,17 +150,27 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     // and Haiku 5.5 "at `high` effort or below"; a 'none' sends no effort, and their defaults are
     // high and medium). claude-sonnet-5-5 rejects 'disabled' too but has its own off value; see
     // anthropicThinkingOffTypes below.
+    // claude-opus-5-6 and claude-sonnet-5-6: "400 error" in both the "disabled" and "enabled"
+    // columns, and "Only Claude Sonnet 5.5 accepts `"between_tools"` ... Every other model returns
+    // a 400 error for it" (https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration,
+    // fetched 2027-01-02). So neither has an off value, and each is listed by its own id: the
+    // 'claude-opus-5-5' and 'claude-sonnet-5-5' rules are dash-bounded and do not reach them.
     // claude-mythos-preview is named by that id on
     // https://platform.claude.com/docs/en/about-claude/model-deprecations ("claude-mythos-preview |
     // Deprecated"); its table row reads "Adaptive thinking | Adaptive thinking | Extended thinking |
     // 400 error | 400 error", so it keeps the budget shape and cannot turn thinking off.
     //
     // These lists and the sampling list below are dash-bounded on purpose: a future point release
-    // of a listed family (claude-opus-5-6, a dated snapshot) is matched and so degraded or refused
-    // locally until someone reviews it. That is the safe direction for a refusal. It deliberately
-    // differs from maxOutputTokens, which matches exact ids only, because a guessed limit is unsafe.
+    // of a listed family (claude-fable-5-3 under 'claude-fable-5', or a dated snapshot of any listed
+    // id) is matched and so degraded or refused locally until someone reviews it. That is the safe
+    // direction for a refusal. It deliberately differs from maxOutputTokens, which matches exact ids
+    // only, because a guessed limit is unsafe. The bounding has a cost: an entry that names a point
+    // release ('claude-opus-5-5') does not reach the next one ('claude-opus-5-6'), which is why each
+    // 5.6 id has its own entry.
     thinkingRequiredModelPrefixes: [
       'claude-opus-5-5',
+      'claude-opus-5-6',
+      'claude-sonnet-5-6',
       'claude-fable-5',
       'claude-mythos-5',
       'claude-mythos-preview'
@@ -160,13 +182,17 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     // 400s at effort xhigh and max; a generic 'none' sends no effort beside it, so that cannot be
     // reached that way (an explicit 'other' block or caller-built otherParams still can). Like the
     // lists above, the rule is dash-bounded on purpose: it also matches future variants of the id.
+    // It does not reach claude-sonnet-5-6, which rejects between_tools and is thinking-required above.
     anthropicThinkingOffTypes: [{ modelPrefix: 'claude-sonnet-5-5', type: 'between_tools' }],
     // "On Claude Fable 5.2, Claude Mythos 5.2, Claude Fable 5.1, Claude Mythos 5.1, Claude Fable 5,
     // Claude Mythos 5, Claude Mythos Preview, Claude Opus 5.5, Claude Opus 5, Claude Opus 4.8, Claude
     // Opus 4.7, Claude Sonnet 5.5, Claude Sonnet 5, and Claude Haiku 5.5, non-default `temperature`,
     // `top_p`, or `top_k` values return a 400 error on every request, regardless of whether thinking is
     // used" (https://platform.claude.com/docs/en/build-with-claude/thinking, fetched 2026-11-11). The
-    // dash-bounded entries cover each 5.x point release named there. "Non-default": the rule that
+    // dash-bounded entries cover each 5.x point release named there, and the 'claude-opus-5' and
+    // 'claude-sonnet-5' entries reach claude-opus-5-6 and claude-sonnet-5-6 ("Claude 4.7 and later
+    // models": only temperature 1 and top_p 0.99 on API version 2023-06-01, thinking configuration
+    // reference, fetched 2027-01-02). "Non-default": the rule that
     // rejects the default too belongs to API version 2026-10-21, and ai-assist pins
     // anthropic-version 2023-06-01, so Anthropic's default temperature, 1, is still sent.
     samplingParamsRejectedModelPrefixes: [
@@ -180,9 +206,9 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
       'claude-haiku-5-5'
     ],
     samplingParamsAcceptedTemperature: 1,
-    // Two mechanisms, split by what each line accepts. claude-opus-5-5, claude-fable-5-1,
-    // claude-mythos-5-1, claude-fable-5-2, claude-mythos-5-2 and claude-sonnet-5-5 return a 400 on a
-    // forced tool_choice ({type:'any'} /
+    // Two mechanisms, split by what each line accepts. claude-opus-5-5, claude-opus-5-6,
+    // claude-fable-5-1, claude-mythos-5-1, claude-fable-5-2, claude-mythos-5-2, claude-sonnet-5-5 and
+    // claude-sonnet-5-6 return a 400 on a forced tool_choice ({type:'any'} /
     // {type:'tool'}): "Forced tool use is not supported",
     // https://platform.claude.com/docs/en/models/opus-5-5/whats-new-opus-5-5 and
     // https://platform.claude.com/docs/en/models/fable-5-1/whats-new-fable-5-1 ("Claude Fable
@@ -191,10 +217,13 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     // doesn't support forced tool use", fetched 2026-11-08), and
     // https://platform.claude.com/docs/en/models/fable-5-2/whats-new-fable-5-2 ("Forced tool use isn't
     // supported. `tool_choice` set to `{"type": "any"}` or `{"type": "tool", "name": "..."}` returns a
-    // 400 `invalid_request_error`", for Fable 5.2 and Mythos 5.2, fetched 2026-11-11). They get JSON
-    // outputs (`output_config.format`), which all six are listed as supporting on
+    // 400 `invalid_request_error`", for Fable 5.2 and Mythos 5.2, fetched 2026-11-11), and
+    // https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide ("Claude Sonnet 5.6
+    // rejects a `tool_choice` ... of type `any` or `tool` with a 400 error") and Opus 5.6, which
+    // "accepts the same ... tool choice settings as Claude Opus 5.5" (both fetched 2027-01-02). They
+    // get JSON outputs (`output_config.format`), which all eight are listed as supporting on
     // https://platform.claude.com/docs/en/build-with-claude/structured-outputs (supportedModels,
-    // fetched 2026-11-11). Every other line
+    // fetched 2026-11-11; the 5.6 ids 2027-01-02). Every other line
     // keeps forced tool use under the catch-all, including claude-haiku-5-5 ("accepts a forced
     // `tool_choice`", its migration guide, fetched 2026-11-08): the '' entry is only correct because
     // the longer prefixes win for the lines that reject it (longest prefix wins; array order does
@@ -207,13 +236,17 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
       { modelPrefix: 'claude-fable-5-2', format: 'anthropic-output-format' },
       { modelPrefix: 'claude-mythos-5-2', format: 'anthropic-output-format' },
       { modelPrefix: 'claude-sonnet-5-5', format: 'anthropic-output-format' },
+      { modelPrefix: 'claude-opus-5-6', format: 'anthropic-output-format' },
+      { modelPrefix: 'claude-sonnet-5-6', format: 'anthropic-output-format' },
       { modelPrefix: '', format: 'anthropic-tool-forced' }
     ],
     // Synchronous Messages API limits ("Max output: 128K tokens"; Haiku 4.5 "64K tokens"), each from
     // the model's page under platform.claude.com/docs/en/models, or for Sonnet 5.5 and Haiku 5.5 the
     // models overview, fetched 2026-11-08; Fable 5.2 and Mythos 5.2 ("Max output: 128K tokens") from
     // https://platform.claude.com/docs/en/models/fable-5-2/overview and .../models/mythos-5-2/overview,
-    // fetched 2026-11-11. K is read as 1,000, as those docs use it. The 300k
+    // fetched 2026-11-11; Opus 5.6 and Sonnet 5.6 ("Max output: 128K tokens") from
+    // .../models/opus-5-6/overview and .../models/sonnet-5-6/overview, fetched 2027-01-02. K is read
+    // as 1,000, as those docs use it. The 300k
     // Batch-API limit needs a beta header on a batch endpoint ai-assist does not use, so it is not
     // recorded. One entry per model id a page names: limits are never inherited by a sibling id
     // or a snapshot.
@@ -224,8 +257,10 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
       { modelId: 'claude-mythos-5-2', maxOutputTokens: 128000 },
       { modelId: 'claude-mythos-5-1', maxOutputTokens: 128000 },
       { modelId: 'claude-mythos-5', maxOutputTokens: 128000 },
+      { modelId: 'claude-opus-5-6', maxOutputTokens: 128000 },
       { modelId: 'claude-opus-5-5', maxOutputTokens: 128000 },
       { modelId: 'claude-opus-5', maxOutputTokens: 128000 },
+      { modelId: 'claude-sonnet-5-6', maxOutputTokens: 128000 },
       { modelId: 'claude-sonnet-5-5', maxOutputTokens: 128000 },
       { modelId: 'claude-sonnet-5', maxOutputTokens: 128000 },
       { modelId: 'claude-haiku-5-5', maxOutputTokens: 128000 },
@@ -502,8 +537,9 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
       // 2027-04-01 and gpt-6-luna named as its replacement). GPT-6 has nothing below Luna, so this
       // now names the same model as `@openai:mini`.
       '@openai:nano': 'gpt-6-luna',
-      // image (matches the gpt-image- capability prefix; was gpt-image-2, deprecated 2026-11-10 with
-      // shutdown 2027-02-10; before that gpt-image-1.5, shut down 2026-12-01). Held on 2.5 Sunburst:
+      // image (matches the gpt-image- capability prefix; was gpt-image-2, deprecated 2026-11-10 and
+      // still served until its shutdown on 2027-02-10, replacement gpt-image-2.6-sunburst or
+      // gpt-image-2.6-flare; before that gpt-image-1.5, shut down 2026-12-01). Held on 2.5 Sunburst:
       // its page still reads "Our most capable model for image generation and editing" and the
       // image-generation guide's examples all use it, although gpt-image-2.6-sunburst is badged
       // "Latest" (both fetched 2026-12-18).

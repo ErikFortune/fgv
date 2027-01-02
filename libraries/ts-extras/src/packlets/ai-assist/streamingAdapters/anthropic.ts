@@ -32,6 +32,7 @@
  */
 
 import { type AnthropicThinkingOffType } from '../anthropicThinkingOff';
+import { ANTHROPIC_SCHEMA_ENFORCEMENT_FAILED, anthropicSchemaEnforcementFailedMessage } from '../anthropicStopReasons';
 import { fail, type Logging, Result, succeed, type Validator, Validators } from '@fgv/ts-utils';
 import { isJsonObject, type JsonObject } from '@fgv/ts-json-base';
 
@@ -542,6 +543,13 @@ async function* translateAnthropicStream(
         /* c8 ignore next 1 - defensive: payload?.delta null branch unreachable after validation */
         if (payload?.delta.stop_reason === 'max_tokens') {
           truncated = true;
+        }
+        if (payload?.delta.stop_reason === ANTHROPIC_SCHEMA_ENFORCEMENT_FAILED) {
+          yield {
+            type: 'error',
+            message: anthropicSchemaEnforcementFailedMessage('Anthropic stream')
+          };
+          return;
         }
         if (payload?.usage !== undefined) {
           usageRaw = { ...usageRaw, ...payload.usage };

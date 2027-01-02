@@ -28,6 +28,7 @@
  */
 
 import { type AnthropicThinkingOffType, resolveAnthropicThinkingOffType } from './anthropicThinkingOff';
+import { ANTHROPIC_SCHEMA_ENFORCEMENT_FAILED, anthropicSchemaEnforcementFailedMessage } from './anthropicStopReasons';
 import { resolveGeminiModelThinking } from './geminiThinking';
 import { checkSamplingParams, temperatureAcceptedWithThinking } from './samplingParams';
 import { isJsonObject, type JsonObject } from '@fgv/ts-json-base';
@@ -723,6 +724,9 @@ async function callAnthropicCompletion(
   }
   if (typeof stopReason !== 'string') {
     return fail('Anthropic API response: stop_reason is missing or not a string');
+  }
+  if (stopReason === ANTHROPIC_SCHEMA_ENFORCEMENT_FAILED) {
+    return fail(anthropicSchemaEnforcementFailedMessage('Anthropic API response'));
   }
   const extracted =
     structured.enforcement === 'tool-forced'

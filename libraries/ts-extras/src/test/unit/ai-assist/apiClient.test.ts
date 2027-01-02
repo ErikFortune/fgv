@@ -452,6 +452,19 @@ describe('callProviderCompletion', () => {
       });
     });
 
+    test('fails on stop_reason=schema_enforcement_failed instead of returning the partial reply', async () => {
+      mockFetchResponse(anthropicResponse('{"name":', 'schema_enforcement_failed'));
+
+      const result = await AiAssist.callProviderCompletion({
+        descriptor,
+        apiKey: 'test-key',
+        ...testPrompt.toRequest()
+      });
+
+      expect(result).toFailWith(/stop_reason 'schema_enforcement_failed'.*did not meet the structured-output schema/);
+      expect(result).toFailWith(/raising maxTokens will not help/);
+    });
+
     test('sends correct request structure', async () => {
       mockFetchResponse(anthropicResponse('ok'));
 

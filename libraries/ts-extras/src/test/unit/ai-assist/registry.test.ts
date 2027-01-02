@@ -121,7 +121,16 @@ describe('AiAssist.registry', () => {
         ['xai-grok', ['grok-4.7', 'grok-4.6', 'grok-4.5'], ['grok-4.3', 'grok-4']],
         [
           'anthropic',
-          ['claude-opus-5-5', 'claude-fable-5', 'claude-fable-5-1', 'claude-mythos-5', 'claude-mythos-5-1'],
+          [
+            'claude-opus-5-5',
+            'claude-opus-5-6',
+            'claude-sonnet-5-6',
+            'claude-sonnet-5-6-20261221',
+            'claude-fable-5',
+            'claude-fable-5-1',
+            'claude-mythos-5',
+            'claude-mythos-5-1'
+          ],
           [
             'claude-opus-5',
             'claude-sonnet-5',
@@ -180,29 +189,47 @@ describe('AiAssist.registry', () => {
   describe('anthropic model tiers (B3)', () => {
     const desc = AiAssist.getProviderDescriptor('anthropic').shouldNotFail('anthropic descriptor');
 
-    test('base tier resolves to claude-sonnet-5-5', () => {
+    test('base tier resolves to claude-sonnet-5-6', () => {
       // undefined context falls to base; explicit 'base' resolves identically.
-      expect(AiAssist.resolveProviderModel(desc, undefined, undefined)).toSucceedWith('claude-sonnet-5-5');
-      expect(AiAssist.resolveProviderModel(desc, undefined, 'base')).toSucceedWith('claude-sonnet-5-5');
+      expect(AiAssist.resolveProviderModel(desc, undefined, undefined)).toSucceedWith('claude-sonnet-5-6');
+      expect(AiAssist.resolveProviderModel(desc, undefined, 'base')).toSucceedWith('claude-sonnet-5-6');
     });
 
-    test('claude-sonnet-5-5 is adaptive and uses the non-forcing structured-output format', () => {
-      expect(AiAssist.isAdaptiveThinkingModel(desc, 'claude-sonnet-5-5')).toBe(true);
+    test('claude-sonnet-5-6 is adaptive, thinking-required, and uses the non-forcing structured-output format', () => {
+      expect(AiAssist.isAdaptiveThinkingModel(desc, 'claude-sonnet-5-6')).toBe(true);
+      expect(AiAssist.isThinkingRequiredModel(desc, 'claude-sonnet-5-6')).toBe(true);
       expect(AiAssist.resolveStructuredOutputCapability(desc, '@anthropic:sonnet')?.format).toBe(
         'anthropic-output-format'
       );
       expect(AiAssist.resolveMaxOutputTokens(desc, '@anthropic:sonnet')).toBe(128000);
     });
 
-    test('advanced tier resolves to claude-opus-5-5', () => {
-      expect(AiAssist.resolveProviderModel(desc, undefined, 'advanced')).toSucceedWith('claude-opus-5-5');
+    test('advanced tier resolves to claude-opus-5-6', () => {
+      expect(AiAssist.resolveProviderModel(desc, undefined, 'advanced')).toSucceedWith('claude-opus-5-6');
+    });
+
+    test('claude-opus-5-6 is adaptive, thinking-required, and uses the non-forcing structured-output format', () => {
+      expect(AiAssist.isAdaptiveThinkingModel(desc, 'claude-opus-5-6')).toBe(true);
+      expect(AiAssist.isThinkingRequiredModel(desc, 'claude-opus-5-6')).toBe(true);
+      expect(AiAssist.resolveStructuredOutputCapability(desc, '@anthropic:opus')?.format).toBe(
+        'anthropic-output-format'
+      );
+      expect(AiAssist.resolveMaxOutputTokens(desc, '@anthropic:opus')).toBe(128000);
+    });
+
+    test('the 5.5 predecessors keep their own declarations', () => {
+      expect(AiAssist.isThinkingRequiredModel(desc, 'claude-opus-5-5')).toBe(true);
+      expect(AiAssist.isThinkingRequiredModel(desc, 'claude-sonnet-5-5')).toBe(false);
+      expect(AiAssist.resolveAnthropicThinkingOffType(desc, 'claude-sonnet-5-5')).toBe('between_tools');
+      expect(AiAssist.resolveMaxOutputTokens(desc, 'claude-opus-5-5')).toBe(128000);
+      expect(AiAssist.resolveMaxOutputTokens(desc, 'claude-sonnet-5-5')).toBe(128000);
     });
 
     test('frontier cascades to the advanced id (no frontier key on the descriptor)', () => {
       // The Anthropic map deliberately omits a frontier key, so a frontier request must
       // cascade frontier → advanced → opus. This is the real registry descriptor (not a
       // synthetic one), so it is the live proof of the cascade against shipped defaults.
-      expect(AiAssist.resolveProviderModel(desc, undefined, 'frontier')).toSucceedWith('claude-opus-5-5');
+      expect(AiAssist.resolveProviderModel(desc, undefined, 'frontier')).toSucceedWith('claude-opus-5-6');
     });
 
     test('the non-tier @anthropic:haiku alias resolves via modelOverride only', () => {
@@ -237,6 +264,10 @@ describe('AiAssist.registry', () => {
       ['claude-fable-5-1', 'anthropic-output-format'],
       ['claude-mythos-5-1', 'anthropic-output-format'],
       ['claude-sonnet-5-5', 'anthropic-output-format'],
+      ['claude-opus-5-6', 'anthropic-output-format'],
+      ['claude-opus-5-6-20261221', 'anthropic-output-format'],
+      ['claude-sonnet-5-6', 'anthropic-output-format'],
+      ['claude-sonnet-5-6-20261221', 'anthropic-output-format'],
       ['@anthropic:opus', 'anthropic-output-format'],
       ['@anthropic:sonnet', 'anthropic-output-format'],
       ['@anthropic:fable', 'anthropic-output-format'],
@@ -256,7 +287,9 @@ describe('AiAssist.registry', () => {
         'claude-opus-5-5',
         'claude-fable-5-1',
         'claude-opus-5-5-20260922',
-        'claude-mythos-5-1'
+        'claude-mythos-5-1',
+        'claude-opus-5-6',
+        'claude-sonnet-5-6'
       ]) {
         expect(AiAssist.isAdaptiveThinkingModel(desc, id)).toBe(true);
       }
@@ -935,6 +968,8 @@ describe('DEFAULT_MODEL_CAPABILITY_CONFIG', () => {
     ['anthropic', 'claude-fable-5-1'],
     ['anthropic', 'claude-mythos-5-1'],
     ['anthropic', 'claude-sonnet-5-5'],
+    ['anthropic', 'claude-opus-5-6'],
+    ['anthropic', 'claude-sonnet-5-6'],
     ['anthropic', 'claude-haiku-5-5'],
     ['openai', 'gpt-5.6-terra'],
     ['openai', 'gpt-6.1-sol'],

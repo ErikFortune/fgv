@@ -99,9 +99,9 @@ describe('resolveTierResolutions', () => {
   test('marks a frontier request as cascaded when the descriptor omits a frontier key (Anthropic)', () => {
     expect(resolveTierResolutions(anthropic, ['advanced', 'frontier'])).toSucceedAndSatisfy((resolutions) => {
       expect(resolutions).toEqual([
-        { tier: 'advanced', alias: '@anthropic:opus', concrete: 'claude-opus-5-5', cascaded: false },
+        { tier: 'advanced', alias: '@anthropic:opus', concrete: 'claude-opus-5-6', cascaded: false },
         // frontier has no key → resolves to the advanced (opus) alias, flagged cascaded.
-        { tier: 'frontier', alias: '@anthropic:opus', concrete: 'claude-opus-5-5', cascaded: true }
+        { tier: 'frontier', alias: '@anthropic:opus', concrete: 'claude-opus-5-6', cascaded: true }
       ]);
     });
   });
@@ -230,17 +230,17 @@ describe('runTierCanary (offline — STOP-FLAG)', () => {
     );
     expect(result).toSucceedAndSatisfy((report: string) => {
       expect(report).toMatch(/=== anthropic model-tier canary ===/);
-      expect(report).toMatch(/\[PASS\] base\s+@anthropic:sonnet -> claude-sonnet-5-5/);
+      expect(report).toMatch(/\[PASS\] base\s+@anthropic:sonnet -> claude-sonnet-5-6/);
       expect(report).toMatch(
-        /\[PASS\] frontier\s+@anthropic:opus -> claude-opus-5-5 \(cascaded from a lower tier\)/
+        /\[PASS\] frontier\s+@anthropic:opus -> claude-opus-5-6 \(cascaded from a lower tier\)/
       );
       expect(report).toMatch(/\[PENDING\] base/);
       expect(report).toMatch(/RESOLVER-VERIFIED; LIVE CANARY PENDING \(STOP-FLAG/);
     });
     // The alias -> concrete log lines match the shipped maintenance-loop format.
-    expect(logger.logged).toContain("resolved @anthropic:sonnet -> claude-sonnet-5-5 (tier 'base')");
+    expect(logger.logged).toContain("resolved @anthropic:sonnet -> claude-sonnet-5-6 (tier 'base')");
     expect(logger.logged).toContain(
-      "resolved @anthropic:opus -> claude-opus-5-5 (tier 'frontier' request cascaded)"
+      "resolved @anthropic:opus -> claude-opus-5-6 (tier 'frontier' request cascaded)"
     );
   });
 
@@ -333,7 +333,7 @@ describe('runTierCanary (live — injected completion)', () => {
     );
     expect(result).toSucceedAndSatisfy((report: string) => {
       expect(report).toMatch(/LIVE BLOCKED/);
-      expect(report).toMatch(/\[BLOCKED\(param\)\] base\s+claude-sonnet-5-5\s+\(AI API returned 400/);
+      expect(report).toMatch(/\[BLOCKED\(param\)\] base\s+claude-sonnet-5-6\s+\(AI API returned 400/);
     });
   });
 
@@ -746,10 +746,10 @@ describe('runTierCanary (structured-output probes)', () => {
     });
   }
 
-  test('the registry splits Anthropic by line: forced tool on haiku-5-5, schema on sonnet-5-5 / opus-5-5 / fable-5-2', () => {
+  test('the registry splits Anthropic by line: forced tool on haiku-5-5, schema on sonnet-5-6 / opus-5-6 / fable-5-2', () => {
     expect(expectedStructuredEnforcement(anthropic, 'claude-haiku-5-5')).toBe('tool-forced');
-    expect(expectedStructuredEnforcement(anthropic, 'claude-sonnet-5-5')).toBe('schema');
-    expect(expectedStructuredEnforcement(anthropic, 'claude-opus-5-5')).toBe('schema');
+    expect(expectedStructuredEnforcement(anthropic, 'claude-sonnet-5-6')).toBe('schema');
+    expect(expectedStructuredEnforcement(anthropic, 'claude-opus-5-6')).toBe('schema');
     expect(expectedStructuredEnforcement(anthropic, 'claude-fable-5-2')).toBe('schema');
     expect(expectedStructuredEnforcement(anthropic, '@anthropic:nope')).toBe('none');
   });
@@ -761,11 +761,11 @@ describe('runTierCanary (structured-output probes)', () => {
     const result = await runTierCanary(spec, { complete }, new Logging.InMemoryLogger());
     expect(result).toSucceedAndSatisfy((report: string) => {
       expect(report).toMatch(/Structured-output probes \(schema, onUnsupported 'fail'\):/);
-      expect(report).toMatch(/\[PASS\] base schema\s+claude-sonnet-5-5\s+\(enforcement 'schema'\)/);
+      expect(report).toMatch(/\[PASS\] base schema\s+claude-sonnet-5-6\s+\(enforcement 'schema'\)/);
       expect(report).toMatch(
         /\[PASS\] @anthropic:haiku schema\s+claude-haiku-5-5\s+\(enforcement 'tool-forced'\)/
       );
-      expect(report).toMatch(/\[PASS\] advanced schema\s+claude-opus-5-5\s+\(enforcement 'schema'\)/);
+      expect(report).toMatch(/\[PASS\] advanced schema\s+claude-opus-5-6\s+\(enforcement 'schema'\)/);
       expect(report).toMatch(
         /\[PASS\] @anthropic:fable schema\s+claude-fable-5-2\s+\(enforcement 'schema'\)/
       );
@@ -792,14 +792,14 @@ describe('runTierCanary (structured-output probes)', () => {
           : honest(tier, options)
     };
     const result = await runTierCanary(spec, deps, new Logging.InMemoryLogger());
-    expect(result).toFailWith(/\[FAIL\(param\)\] advanced schema\s+claude-opus-5-5/);
+    expect(result).toFailWith(/\[FAIL\(param\)\] advanced schema\s+claude-opus-5-6/);
     expect(result).toFailWith(/structured-output, explicit-level or image probe failed/);
   });
 
   test('keyless, every structured probe is PENDING', async () => {
     const result = await runTierCanary(spec, {}, new Logging.InMemoryLogger());
     expect(result).toSucceedAndSatisfy((report: string) => {
-      expect(report).toMatch(/\[PENDING\] advanced schema\s+claude-opus-5-5/);
+      expect(report).toMatch(/\[PENDING\] advanced schema\s+claude-opus-5-6/);
       expect(report).toMatch(/\[PENDING\] @anthropic:fable schema\s+claude-fable-5-2/);
     });
   });
@@ -814,15 +814,15 @@ describe('runTierCanary (structured-output probes)', () => {
       new Logging.InMemoryLogger()
     );
     expect(result).toSucceedAndSatisfy((report: string) => {
-      expect(report).toMatch(/\[PASS\] base schema\s+claude-sonnet-5-5/);
+      expect(report).toMatch(/\[PASS\] base schema\s+claude-sonnet-5-6/);
       expect(report).toMatch(
-        /\[PASS\] base schema\+effort=low\s+claude-sonnet-5-5\s+\(enforcement 'schema'\)/
+        /\[PASS\] base schema\+effort=low\s+claude-sonnet-5-6\s+\(enforcement 'schema'\)/
       );
       expect(report).toMatch(
         /\[PASS\] @anthropic:haiku schema\+effort=low\s+claude-haiku-5-5\s+\(enforcement 'tool-forced'\)/
       );
       expect(report).toMatch(
-        /\[PASS\] advanced schema\+effort=low\s+claude-opus-5-5\s+\(enforcement 'schema'\)/
+        /\[PASS\] advanced schema\+effort=low\s+claude-opus-5-6\s+\(enforcement 'schema'\)/
       );
       expect(report).toMatch(
         /\[PASS\] @anthropic:fable schema\+effort=low\s+claude-fable-5-2\s+\(enforcement 'schema'\)/
@@ -991,24 +991,26 @@ describe('runTierCanary (live image probe)', () => {
 // ---------------------------------------------------------------------------
 
 describe('runTierCanary (thinking and strict-none probes on extra models)', () => {
-  const REFUSAL = "thinking effort 'none' is not supported by claude-fable-5-2: the model cannot run";
+  // The base tier (claude-sonnet-5-6) and @anthropic:fable are thinking-required. claude-sonnet-5-5,
+  // which no tier reaches any more, is probed as a raw extra model so the canary's own-off-value
+  // (between_tools) rows stay exercised.
   const spec = {
     providerId: 'anthropic',
     descriptor: anthropic,
     tiers: ['base'] as ReadonlyArray<CanaryTier>,
-    extraModels: ['@anthropic:fable', '@anthropic:haiku'],
+    extraModels: ['@anthropic:fable', '@anthropic:haiku', 'claude-sonnet-5-5'],
     thinkingEfforts: ['none', 'low'] as const,
     strictNoneProbe: true
   };
 
-  /** Refuses 'fail' locally on the listed model (fable), rejects a raw none, answers the rest. */
+  /** Refuses 'fail' locally on the listed models (base, fable), rejects a raw none, answers the rest. */
   async function answer(
     tier: CanaryTier,
     options?: ICanaryCompleteOptions
   ): Promise<Result<AiAssist.IAiCompletionResponse>> {
-    const listed = options?.modelOverride === '@anthropic:fable';
+    const listed = options?.modelOverride === '@anthropic:fable' || options?.modelOverride === undefined;
     if (options?.onUnsupported === 'fail' && listed) {
-      return fail(REFUSAL);
+      return fail("thinking effort 'none' is not supported by claude-fable-5-2: the model cannot run");
     }
     if (options?.rawNone === true) {
       return fail('AI API returned 400: thinking.type disabled is not supported');
@@ -1021,7 +1023,10 @@ describe('runTierCanary (thinking and strict-none probes on extra models)', () =
     const result = await runTierCanary(spec, { complete }, new Logging.InMemoryLogger());
     expect(result).toSucceedAndSatisfy((report: string) => {
       expect(report).toMatch(
-        /\[PASS\] base effort=none\s+claude-sonnet-5-5\s+\(sent with thinking off \(between_tools\)\)/
+        /\[PASS\] base effort=none\s+claude-sonnet-5-6\s+\(degraded to 'low' \(thinking-required\)\)/
+      );
+      expect(report).toMatch(
+        /\[PASS\] claude-sonnet-5-5 effort=none\s+claude-sonnet-5-5\s+\(sent with thinking off \(between_tools\)\)/
       );
       expect(report).toMatch(
         /\[PASS\] @anthropic:haiku effort=none\s+claude-haiku-5-5\s+\(sent with thinking off\)\n/
@@ -1030,11 +1035,13 @@ describe('runTierCanary (thinking and strict-none probes on extra models)', () =
         /\[PASS\] @anthropic:fable effort=none\s+claude-fable-5-2\s+\(degraded to 'low' \(thinking-required\)\)/
       );
       expect(report).toMatch(/\[PASS\] @anthropic:fable effort=low\s+claude-fable-5-2\n/);
-      // sonnet has its own off value, so 'fail' answers, and a raw 'disabled' must still be rejected.
-      expect(report).toMatch(/\[PASS\] base none\+fail\s+claude-sonnet-5-5\n/);
+      // claude-sonnet-5-5 has its own off value, so 'fail' answers, and a raw 'disabled' must still be rejected.
+      expect(report).toMatch(/\[PASS\] claude-sonnet-5-5 none\+fail\s+claude-sonnet-5-5\n/);
       expect(report).toMatch(
-        /\[EXPECTED-REJECT\] base none raw\s+claude-sonnet-5-5\s+\(the provider still rejects disabled; this model's off value is between_tools: AI API returned 400/
+        /\[EXPECTED-REJECT\] claude-sonnet-5-5 none raw\s+claude-sonnet-5-5\s+\(the provider still rejects disabled; this model's off value is between_tools: AI API returned 400/
       );
+      expect(report).toMatch(/\[REFUSED-LOCALLY\] base none\+fail\s+claude-sonnet-5-6\s+\(as listed\)/);
+      expect(report).toMatch(/\[EXPECTED-REJECT\] base none raw\s+claude-sonnet-5-6/);
       expect(report).toMatch(
         /\[REFUSED-LOCALLY\] @anthropic:fable none\+fail\s+claude-fable-5-2\s+\(as listed\)/
       );
@@ -1050,6 +1057,7 @@ describe('runTierCanary (thinking and strict-none probes on extra models)', () =
       modelOverride: '@anthropic:fable'
     });
     expect(complete).toHaveBeenCalledWith('base', { rawNone: true, modelOverride: '@anthropic:fable' });
+    expect(complete).toHaveBeenCalledWith('base', { rawNone: true, modelOverride: 'claude-sonnet-5-5' });
     expect(complete).toHaveBeenCalledWith('base', { rawNone: true });
     expect(complete).not.toHaveBeenCalledWith('base', { rawNone: true, modelOverride: '@anthropic:haiku' });
   });
@@ -1058,14 +1066,19 @@ describe('runTierCanary (thinking and strict-none probes on extra models)', () =
     const result = await runTierCanary(spec, {}, new Logging.InMemoryLogger());
     expect(result).toSucceedAndSatisfy((report: string) => {
       expect(report).toMatch(
-        /\[PENDING\] base effort=none\s+claude-sonnet-5-5\s+\(expect sent with thinking off \(between_tools\)\)/
+        /\[PENDING\] claude-sonnet-5-5 effort=none\s+claude-sonnet-5-5\s+\(expect sent with thinking off \(between_tools\)\)/
       );
-      expect(report).toMatch(/\[PENDING\] base effort=low\s+claude-sonnet-5-5\n/);
+      expect(report).toMatch(/\[PENDING\] base effort=low\s+claude-sonnet-5-6\n/);
       expect(report).toMatch(
         /\[PENDING\] @anthropic:haiku none\+fail\s+claude-haiku-5-5\s+\(expect accepted\)/
       );
-      expect(report).toMatch(/\[PENDING\] base none\+fail\s+claude-sonnet-5-5\s+\(expect accepted\)/);
-      expect(report).toMatch(/\[PENDING\] base none raw\s+claude-sonnet-5-5\s+\(expect expected-reject\)/);
+      expect(report).toMatch(
+        /\[PENDING\] claude-sonnet-5-5 none\+fail\s+claude-sonnet-5-5\s+\(expect accepted\)/
+      );
+      expect(report).toMatch(
+        /\[PENDING\] claude-sonnet-5-5 none raw\s+claude-sonnet-5-5\s+\(expect expected-reject\)/
+      );
+      expect(report).toMatch(/\[PENDING\] base none\+fail\s+claude-sonnet-5-6\s+\(expect refused-locally\)/);
       expect(report).toMatch(
         /\[PENDING\] @anthropic:fable none\+fail\s+claude-fable-5-2\s+\(expect refused-locally\)/
       );
@@ -1081,18 +1094,20 @@ describe('runTierCanary (thinking and strict-none probes on extra models)', () =
     };
     const result = await runTierCanary(spec, deps, new Logging.InMemoryLogger());
     expect(result).toFailWith(
-      /\[FAIL\(param\)\] base effort=none\s+claude-sonnet-5-5\s+\(AI API returned 400: nope\)/
+      /\[FAIL\(param\)\] claude-sonnet-5-5 effort=none\s+claude-sonnet-5-5\s+\(AI API returned 400: nope\)/
     );
   });
 
   test('a model with its own off value whose provider now accepts disabled fails — the off value is stale', async () => {
     const deps: ITierCanaryDeps = {
       complete: async (tier: CanaryTier, options?: ICanaryCompleteOptions) =>
-        options?.rawNone === true && options.modelOverride === undefined ? pong() : answer(tier, options)
+        options?.rawNone === true && options.modelOverride === 'claude-sonnet-5-5'
+          ? pong()
+          : answer(tier, options)
     };
     const result = await runTierCanary(spec, deps, new Logging.InMemoryLogger());
     expect(result).toFailWith(
-      /\[FAIL\] base none raw\s+claude-sonnet-5-5\s+\(the provider accepted none; the thinking-required or off-value listing is stale\)/
+      /\[FAIL\] claude-sonnet-5-5 none raw\s+claude-sonnet-5-5\s+\(the provider accepted none; the thinking-required or off-value listing is stale\)/
     );
   });
 });
@@ -1104,7 +1119,7 @@ describe('runTierCanary (thinking and strict-none probes on extra models)', () =
 describe('isLocalRefusal', () => {
   test.each([
     "thinking effort 'none' is not supported by gpt-6.3-astra: the model cannot run with thinking off",
-    'claude-sonnet-5-5 does not accept a non-default temperature (0.3): remove temperature, or send 1',
+    'claude-sonnet-5-6 does not accept a non-default temperature (0.3): remove temperature, or send 1',
     'gpt-6.3-astra does not accept temperature on any request: remove temperature',
     'thinking mode is not compatible with temperature on provider openai: remove temperature or disable thinking'
   ])('recognizes the library refusal %p', (message) => {
@@ -1283,7 +1298,7 @@ describe('runTierCanary (temperature probes)', () => {
       new Logging.InMemoryLogger()
     );
     expect(result).toSucceedAndSatisfy((report: string) => {
-      expect(report).toMatch(/\[PASS\] base temp=1\s+claude-sonnet-5-5/);
+      expect(report).toMatch(/\[PASS\] base temp=1\s+claude-sonnet-5-6/);
       expect(report).toMatch(/\[PASS\] @anthropic:haiku temp=1\s+claude-haiku-5-5/);
     });
     expect(complete).toHaveBeenCalledWith('base', { temperature: 1, modelOverride: '@anthropic:haiku' });
@@ -1353,7 +1368,7 @@ describe('runTierCanary (max-output probes)', () => {
     const result = await runTierCanary(spec, { complete }, new Logging.InMemoryLogger());
     expect(result).toSucceedAndSatisfy((report: string) => {
       expect(report).toMatch(/Max-output probes \(maxTokens = recorded output limit\):/);
-      expect(report).toMatch(/\[PASS\] base max=128000\s+claude-sonnet-5-5/);
+      expect(report).toMatch(/\[PASS\] base max=128000\s+claude-sonnet-5-6/);
       expect(report).toMatch(/\[PASS\] @anthropic:haiku max=128000\s+claude-haiku-5-5/);
       expect(report).toMatch(/LIVE-VERIFIED/);
     });
@@ -1370,7 +1385,7 @@ describe('runTierCanary (max-output probes)', () => {
     };
     const result = await runTierCanary(spec, deps, new Logging.InMemoryLogger());
     expect(result).toFailWith(
-      /\[FAIL\(param\)\] advanced max=128000\s+claude-opus-5-5\s+\(the recorded limit 128000 is too high: AI API returned 400/
+      /\[FAIL\(param\)\] advanced max=128000\s+claude-opus-5-6\s+\(the recorded limit 128000 is too high: AI API returned 400/
     );
     expect(result).toFailWith(/temperature, max-output/);
   });
@@ -1404,7 +1419,7 @@ describe('runTierCanary (max-output probes)', () => {
   test('keyless, a recorded limit is PENDING and a missing one is still NO-RECORDED-LIMIT', async () => {
     const result = await runTierCanary(spec, {}, new Logging.InMemoryLogger());
     expect(result).toSucceedAndSatisfy((report: string) => {
-      expect(report).toMatch(/\[PENDING\] base max=128000\s+claude-sonnet-5-5\s+\(expect accepted\)/);
+      expect(report).toMatch(/\[PENDING\] base max=128000\s+claude-sonnet-5-6\s+\(expect accepted\)/);
     });
     const xaiResult = await runTierCanary(
       { providerId: 'xai-grok', descriptor: xai, tiers: ['base'], maxOutputProbe: true },
@@ -1542,14 +1557,14 @@ describe('model-tier scenarios', () => {
     }
     const result = await anthropicModelTiersScenario.cli.run(makeContext());
     expect(result).toSucceedAndSatisfy((report: string) => {
-      expect(report).toMatch(/@anthropic:opus -> claude-opus-5-5 \(cascaded from a lower tier\)/);
+      expect(report).toMatch(/@anthropic:opus -> claude-opus-5-6 \(cascaded from a lower tier\)/);
       expect(report).toMatch(/\[PENDING\] @anthropic:fable\s+claude-fable-5-2/);
-      expect(report).toMatch(/\[PENDING\] base schema\s+claude-sonnet-5-5/);
+      expect(report).toMatch(/\[PENDING\] base schema\s+claude-sonnet-5-6/);
       expect(report).toMatch(/\[PENDING\] @anthropic:haiku\s+claude-haiku-5-5/);
       expect(report).toMatch(/\[PENDING\] @anthropic:haiku schema\s+claude-haiku-5-5/);
-      expect(report).toMatch(/\[PENDING\] frontier schema\s+claude-opus-5-5/);
+      expect(report).toMatch(/\[PENDING\] frontier schema\s+claude-opus-5-6/);
       expect(report).toMatch(/\[PENDING\] @anthropic:fable schema\s+claude-fable-5-2/);
-      expect(report).toMatch(/\[PENDING\] advanced schema\+effort=low\s+claude-opus-5-5/);
+      expect(report).toMatch(/\[PENDING\] advanced schema\+effort=low\s+claude-opus-5-6/);
       expect(report).toMatch(/\[PENDING\] @anthropic:fable schema\+effort=low\s+claude-fable-5-2/);
     });
   });
@@ -1564,20 +1579,20 @@ describe('model-tier scenarios', () => {
         /\[PENDING\] @anthropic:haiku effort=none\s+claude-haiku-5-5\s+\(expect sent with thinking off\)/
       );
       expect(report).toMatch(
-        /\[PENDING\] base effort=none\s+claude-sonnet-5-5\s+\(expect sent with thinking off \(between_tools\)\)/
+        /\[PENDING\] base effort=none\s+claude-sonnet-5-6\s+\(expect degraded to 'low' \(thinking-required\)\)/
       );
       expect(report).toMatch(
         /\[PENDING\] @anthropic:fable none\+fail\s+claude-fable-5-2\s+\(expect refused-locally\)/
       );
-      expect(report).toMatch(/\[PENDING\] base none\+fail\s+claude-sonnet-5-5\s+\(expect accepted\)/);
-      expect(report).toMatch(/\[PENDING\] base none raw\s+claude-sonnet-5-5\s+\(expect expected-reject\)/);
+      expect(report).toMatch(/\[PENDING\] base none\+fail\s+claude-sonnet-5-6\s+\(expect refused-locally\)/);
+      expect(report).toMatch(/\[PENDING\] base none raw\s+claude-sonnet-5-6\s+\(expect expected-reject\)/);
       expect(report).toMatch(
         /\[PENDING\] @anthropic:haiku none\+fail\s+claude-haiku-5-5\s+\(expect accepted\)/
       );
       expect(report).toMatch(
         /\[PENDING\] @anthropic:haiku temp=1\+effort=low\s+claude-haiku-5-5\s+\(expect accepted\)/
       );
-      expect(report).toMatch(/\[PENDING\] advanced temp=0\.3\s+claude-opus-5-5\s+\(expect refused-locally\)/);
+      expect(report).toMatch(/\[PENDING\] advanced temp=0\.3\s+claude-opus-5-6\s+\(expect refused-locally\)/);
       expect(report).toMatch(/\[PENDING\] @anthropic:fable max=128000\s+claude-fable-5-2/);
       expect(report).toMatch(/RESOLVER-VERIFIED; LIVE CANARY PENDING \(STOP-FLAG/);
     });

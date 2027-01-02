@@ -752,12 +752,13 @@ describe('callProviderListModels', () => {
       }
     });
 
-    test('anthropic: claude-opus-5-5 and claude-fable-5-1 are thinking-capable', async () => {
+    test('anthropic: claude-opus-5-5, claude-opus-5-6, claude-sonnet-5-6 and claude-fable-5-1 are thinking-capable', async () => {
+      const ids = ['claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-fable-5-1'];
       const byId = await listWith(
         makeDescriptor({ id: 'anthropic', apiFormat: 'anthropic', baseUrl: 'https://api.anthropic.com/v1' }),
-        anthropicListBody([{ id: 'claude-opus-5-5' }, { id: 'claude-fable-5-1' }])
+        anthropicListBody(ids.map((id) => ({ id })))
       );
-      for (const id of ['claude-opus-5-5', 'claude-fable-5-1']) {
+      for (const id of ids) {
         expect([...byId.get(id)!].sort()).toEqual([...FULL_THINKING].sort());
       }
     });
