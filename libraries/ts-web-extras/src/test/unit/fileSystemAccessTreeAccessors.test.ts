@@ -543,6 +543,16 @@ describe('FileSystemAccessTreeAccessors', () => {
       let files: Record<string, IMockFileData>;
       let dirHandle: IDirectoryHandle;
       let logger: Logging.LogReporter<unknown>;
+      let logged: Logging.InMemoryLogger;
+
+      /** A promise the test settles. */
+      function deferred(): { promise: Promise<void>; resolve: () => void } {
+        let settle: () => void = () => undefined;
+        const promise = new Promise<void>((resolve) => {
+          settle = resolve;
+        });
+        return { promise, resolve: () => settle() };
+      }
 
       async function open(autoSync: boolean): Promise<FileSystemAccessTreeAccessors> {
         return (
@@ -575,7 +585,8 @@ describe('FileSystemAccessTreeAccessors', () => {
           'b.txt': { content: 'original', type: 'text/plain' }
         };
         dirHandle = createMockDirectoryHandle('/', files);
-        logger = new Logging.LogReporter<unknown>({ logger: new Logging.InMemoryLogger() });
+        logged = new Logging.InMemoryLogger();
+        logger = new Logging.LogReporter<unknown>({ logger: logged });
       });
 
       test.each([true, false])(
@@ -616,9 +627,22 @@ describe('FileSystemAccessTreeAccessors', () => {
 
       test('a file stays dirty until its automatic sync ends, and then is clean', async () => {
         const accessors = await open(true);
+        const handle = await dirHandle.getFileHandle('a.txt');
+        const createWritable = handle.createWritable.bind(handle);
+        const writing = deferred();
+        const release = deferred();
+        const spy = jest.spyOn(handle, 'createWritable').mockImplementationOnce(async () => {
+          writing.resolve();
+          await release.promise;
+          return createWritable();
+        });
         accessors.saveFileContents('/a.txt', 'changed').orThrow();
+        await writing.promise;
         expect(accessors.getDirtyPaths()).toEqual(['/a.txt']);
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        release.resolve();
+        // Waits for the automatic sync, and writes nothing more if it left the file clean.
+        expect(await accessors.syncToDisk()).toSucceed();
+        expect(spy).toHaveBeenCalledTimes(1);
         expect(files['a.txt'].content).toBe('changed');
         expect(accessors.isDirty()).toBe(false);
       });
@@ -670,21 +694,105 @@ describe('FileSystemAccessTreeAccessors', () => {
         const accessors = await open(true);
         const handle = await dirHandle.getFileHandle('a.txt');
         const createWritable = handle.createWritable.bind(handle);
+        const closing = deferred();
+        const release = deferred();
         jest.spyOn(handle, 'createWritable').mockImplementationOnce(async () => {
           const writable = await createWritable();
           const close = writable.close.bind(writable);
           writable.close = async () => {
-            await new Promise((resolve) => setTimeout(resolve, 20));
+            closing.resolve();
+            await release.promise;
             return close();
           };
           return writable;
         });
         accessors.saveFileContents('/a.txt', 'first').orThrow();
-        await new Promise((resolve) => setTimeout(resolve, 5));
+        await closing.promise;
         accessors.saveFileContents('/a.txt', 'second').orThrow();
-        expect(await accessors.syncToDisk()).toSucceed();
-        await new Promise((resolve) => setTimeout(resolve, 30));
+        const sync = accessors.syncToDisk();
+        release.resolve();
+        expect(await sync).toSucceed();
         expect(files['a.txt'].content).toBe('second');
+        expect(accessors.isDirty()).toBe(false);
+      });
+
+      test.each([
+        ['/a.txt', 'a.txt'],
+        ['a.txt', '/a.txt']
+      ])('deletes a file saved as %s and deleted as %s', async (saved, deleted) => {
+        const accessors = await open(false);
+        accessors.saveFileContents(saved, 'changed').orThrow();
+        accessors.deleteFile(deleted).orThrow();
+        expect(accessors.getDirtyPaths()).toEqual(['/a.txt']);
+        expect(await accessors.syncToDisk()).toSucceed();
+        expect(Object.keys(files)).toEqual(['b.txt']);
+        expect(accessors.isDirty()).toBe(false);
+        expect(await accessors.syncToDisk()).toSucceed();
+      });
+
+      test.each([
+        ['/a.txt', 'a.txt'],
+        ['a.txt', '/a.txt']
+      ])('writes a file deleted as %s and saved again as %s', async (deleted, saved) => {
+        const accessors = await open(false);
+        accessors.deleteFile(deleted).orThrow();
+        accessors.saveFileContents(saved, 'again').orThrow();
+        expect(accessors.getDirtyPaths()).toEqual(['/a.txt']);
+        expect(await accessors.syncToDisk()).toSucceed();
+        expect(files['a.txt'].content).toBe('again');
+        expect(accessors.isDirty()).toBe(false);
+      });
+
+      test('writes a new file saved under a relative path', async () => {
+        const accessors = await open(true);
+        accessors.saveFileContents('new/c.txt', 'new').orThrow();
+        expect(accessors.getDirtyPaths()).toEqual(['/new/c.txt']);
+        expect(await accessors.syncToDisk()).toSucceed();
+        expect(files['new/c.txt'].content).toBe('new');
+        accessors.saveFileContents('/new/c.txt', 'again').orThrow();
+        expect(await accessors.syncToDisk()).toSucceed();
+        expect(files['new/c.txt'].content).toBe('again');
+        expect(accessors.isDirty()).toBe(false);
+      });
+
+      test('does not report a failure for a file an automatic sync has since written', async () => {
+        const accessors = await open(true);
+        const handle = await dirHandle.getFileHandle('a.txt');
+        jest
+          .spyOn(handle, 'createWritable')
+          .mockRejectedValueOnce(new Error('disk full'))
+          .mockImplementationOnce(async () => {
+            accessors.saveFileContents('/a.txt', 'second').orThrow();
+            accessors.saveFileContents('/b.txt', 'changed').orThrow();
+            throw new Error('disk full');
+          });
+        accessors.saveFileContents('/a.txt', 'first').orThrow();
+        expect(await accessors.syncToDisk()).toSucceed();
+        expect(files['a.txt'].content).toBe('second');
+        expect(files['b.txt'].content).toBe('changed');
+        expect(accessors.isDirty()).toBe(false);
+      });
+
+      test('names the operation a sync actually performed when it fails', async () => {
+        const accessors = await open(true);
+        await duringWrite('a.txt', () => accessors.deleteFile('/a.txt').orThrow());
+        const removeEntry = jest.spyOn(dirHandle, 'removeEntry').mockRejectedValue(new Error('locked'));
+        accessors.saveFileContents('/a.txt', 'changed').orThrow();
+        expect(await accessors.syncToDisk()).toFailWith(/delete \/a\.txt: .*locked/i);
+        removeEntry.mockRestore();
+        expect(await accessors.syncToDisk()).toSucceed();
+        expect(Object.keys(files)).toEqual(['b.txt']);
+      });
+
+      test('an automatic save names the deletion it performed instead when that fails', async () => {
+        const accessors = await open(true);
+        jest.spyOn(dirHandle, 'removeEntry').mockRejectedValueOnce(new Error('locked'));
+        accessors.saveFileContents('/a.txt', 'changed').orThrow();
+        accessors.deleteFile('/a.txt').orThrow();
+        expect(await accessors.syncToDisk()).toSucceed();
+        expect(logged.logged.join('\n')).toMatch(/Auto-delete failed for \/a\.txt: .*locked/i);
+        expect(logged.logged.join('\n')).not.toMatch(/Auto-save/);
+        expect(Object.keys(files)).toEqual(['b.txt']);
       });
 
       test('a file that keeps changing does not hold up the others', async () => {

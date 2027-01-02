@@ -32,6 +32,9 @@ import {
 import { FileTree } from '@fgv/ts-json-base';
 import { FileSystemDirectoryHandle, FileSystemFileHandle } from '../file-api-types';
 
+/** The disk operation that brings one file up to date. */
+type SyncOperation = 'save' | 'delete';
+
 /**
  * Options for creating persistent file trees.
  * @public
@@ -122,11 +125,11 @@ export class FileSystemAccessTreeAccessors<TCT extends string = string>
     this._logger = params?.logger ?? new Logging.LogReporter<unknown>();
   }
 
-  private async _runAutoSyncTask(path: string, operation: 'save' | 'delete'): Promise<void> {
+  private async _runAutoSyncTask(path: string, operation: SyncOperation): Promise<void> {
     try {
       const result = await this._syncPath(path);
       if (result.isFailure()) {
-        this._logger.error(`Auto-${operation} failed for ${path}: ${result.message}`);
+        this._logger.error(`Auto-${result.detail} failed for ${path}: ${result.message}`);
       }
     } catch (err) {
       this._logger.error(`Auto-${operation} threw for ${path}: ${String(err)}`);
@@ -335,8 +338,11 @@ export class FileSystemAccessTreeAccessors<TCT extends string = string>
    *
    * @remarks
    * Includes changes made while it runs, and waits for automatic syncs that are still
-   * running. A file that fails does not stop the others: it stays dirty, and is not tried
-   * again until the next sync, even if it changes before this one ends.
+   * running, so it returns only once nothing is left to sync: a file that keeps changing
+   * keeps it running. A file that fails does not stop the others: it stays dirty, and is not
+   * tried again until the next sync, even if it changes before this one ends. A failure is
+   * not reported if an automatic sync has brought the file up to date by the time this
+   * returns.
    */
   public async syncToDisk(): Promise<Result<void>> {
     if (!this._hasWritePermission) {
@@ -348,15 +354,18 @@ export class FileSystemAccessTreeAccessors<TCT extends string = string>
       [...this._pendingDeletions.keys(), ...this._dirtyFiles.keys()].find((path) => !failures.has(path));
 
     for (let path = nextPath(); path !== undefined; path = nextPath()) {
-      const prefix = this._pendingDeletions.has(path) ? `delete ${path}` : path;
       const result = await this._syncPath(path);
       if (result.isFailure()) {
-        failures.set(path, `${prefix}: ${result.message}`);
+        const label = result.detail === 'delete' ? `delete ${path}` : path;
+        failures.set(path, `${label}: ${result.message}`);
       }
     }
 
-    return failures.size > 0
-      ? fail(`Failed to sync ${failures.size} file(s):\n${[...failures.values()].join('\n')}`)
+    const remaining = [...failures.entries()]
+      .filter(([path]) => this._dirtyFiles.has(path) || this._pendingDeletions.has(path))
+      .map(([, message]) => message);
+    return remaining.length > 0
+      ? fail(`Failed to sync ${remaining.length} file(s):\n${remaining.join('\n')}`)
       : succeed(undefined);
   }
 
@@ -364,14 +373,15 @@ export class FileSystemAccessTreeAccessors<TCT extends string = string>
    * Brings one file on disk up to date, after any disk operation that is already running.
    * Does nothing if that has happened by the time its turn comes.
    * @param path - The path of the file.
-   * @returns Promise resolving to success or failure.
+   * @returns Promise resolving to success or failure, with the operation chosen at its turn
+   * as detail.
    * @internal
    */
-  private async _syncPath(path: string): Promise<Result<void>> {
+  private async _syncPath(path: string): Promise<DetailedResult<void, SyncOperation>> {
     const operation = this._diskQueue.then(() =>
       this._pendingDeletions.has(path)
-        ? this._syncChange(path, this._pendingDeletions, () => this._deleteFileFromDisk(path))
-        : this._syncChange(path, this._dirtyFiles, () => this._syncFile(path))
+        ? this._syncChange(path, this._pendingDeletions, 'delete', () => this._deleteFileFromDisk(path))
+        : this._syncChange(path, this._dirtyFiles, 'save', () => this._syncFile(path))
     );
     this._diskQueue = operation.catch(() => undefined);
     return operation;
@@ -382,25 +392,27 @@ export class FileSystemAccessTreeAccessors<TCT extends string = string>
    * not changed again in the meantime.
    * @param path - The path of the file.
    * @param pending - The pending changes that this one belongs to.
+   * @param operation - The operation that carries out the change.
    * @param action - Carries out the change on disk.
-   * @returns Promise resolving to success or failure.
+   * @returns Promise resolving to success or failure, with `operation` as detail.
    * @internal
    */
   private async _syncChange(
     path: string,
     pending: Map<string, number>,
+    operation: SyncOperation,
     action: () => Promise<Result<void>>
-  ): Promise<Result<void>> {
+  ): Promise<DetailedResult<void, SyncOperation>> {
     const change = pending.get(path);
     if (change === undefined) {
-      return succeed(undefined);
+      return succeedWithDetail(undefined, operation);
     }
     const result = await action();
     if (result.isSuccess() && pending.get(path) === change) {
       pending.delete(path);
     }
     // A failure no longer matters if a save was overtaken by a deletion, or the reverse.
-    return pending.has(path) ? result : succeed(undefined);
+    return (pending.has(path) ? result : succeed(undefined)).withDetail(operation);
   }
 
   /**
@@ -421,16 +433,18 @@ export class FileSystemAccessTreeAccessors<TCT extends string = string>
    * Override deleteFile to track pending deletions for syncToDisk.
    */
   public deleteFile(path: string): Result<boolean> {
-    const result = super.deleteFile(path);
+    // Every spelling of a path has to record its changes under the same key.
+    const absolutePath = this.resolveAbsolutePath(path);
+    const result = super.deleteFile(absolutePath);
     if (result.isSuccess()) {
-      this._dirtyFiles.delete(path);
-      this._handles.delete(path);
+      this._dirtyFiles.delete(absolutePath);
+      this._handles.delete(absolutePath);
 
       if (this._hasWritePermission) {
-        this._pendingDeletions.set(path, ++this._lastChange);
+        this._pendingDeletions.set(absolutePath, ++this._lastChange);
 
         if (this._autoSync) {
-          this._runAutoSyncTask(path, 'delete').catch(() => undefined);
+          this._runAutoSyncTask(absolutePath, 'delete').catch(() => undefined);
         }
       }
     }
@@ -441,20 +455,22 @@ export class FileSystemAccessTreeAccessors<TCT extends string = string>
    * Implements `FileTree.IMutableFileTreeAccessors.saveFileContents`
    */
   public saveFileContents(path: string, contents: string): Result<string> {
+    // Every spelling of a path has to record its changes under the same key.
+    const absolutePath = this.resolveAbsolutePath(path);
     // Call parent to update in-memory state
-    const result = super.saveFileContents(path, contents);
+    const result = super.saveFileContents(absolutePath, contents);
 
     if (result.isSuccess() && this._hasWritePermission) {
       // Writing the file replaces whatever is on disk, so there is nothing left to delete first.
-      this._pendingDeletions.delete(path);
+      this._pendingDeletions.delete(absolutePath);
       // Move it to the end, so that a file that keeps changing does not hold up the others.
-      this._dirtyFiles.delete(path);
-      this._dirtyFiles.set(path, ++this._lastChange);
+      this._dirtyFiles.delete(absolutePath);
+      this._dirtyFiles.set(absolutePath, ++this._lastChange);
 
       // Auto-sync if enabled
       if (this._autoSync) {
         // Fire and log-on-failure; don't block the save path.
-        this._runAutoSyncTask(path, 'save').catch(() => undefined);
+        this._runAutoSyncTask(absolutePath, 'save').catch(() => undefined);
       }
     }
 
@@ -577,9 +593,9 @@ export class FileSystemAccessTreeAccessors<TCT extends string = string>
 
       // Create file and write contents
       const fileHandle = await currentDir.getFileHandle(filename, { create: true });
-      this._handles.set(path, fileHandle);
+      this._handles.set(absolutePath, fileHandle);
 
-      return this._syncFile(path);
+      return this._syncFile(absolutePath);
       /* c8 ignore next 4 - coverage intermittently missed in full suite */
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
