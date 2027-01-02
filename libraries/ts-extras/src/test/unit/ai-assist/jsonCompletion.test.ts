@@ -358,5 +358,35 @@ describe('generateJsonCompletion', () => {
       // otherwise have been inferred from `jsonSchemaConverter`.
       expect(body.response_format).toEqual({ type: 'json_object' });
     });
+
+    test('an Anthropic schema_enforcement_failed stop surfaces as a failure, not a "raise maxTokens" parse error', async () => {
+      const body = {
+        content: [{ type: 'text', text: '{"name":' }],
+        stop_reason: 'schema_enforcement_failed'
+      };
+      (global.fetch as jest.Mock).mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: jest.fn().mockResolvedValue(body),
+        text: jest.fn().mockResolvedValue(JSON.stringify(body))
+      });
+
+      const result = await AiAssist.generateJsonCompletion({
+        descriptor: {
+          ...makeDescriptor(),
+          id: 'anthropic',
+          apiFormat: 'anthropic',
+          baseUrl: 'https://api.anthropic.com/v1',
+          defaultModel: 'claude-sonnet-5-6',
+          structuredOutput: [{ modelPrefix: '', format: 'anthropic-output-format' }]
+        },
+        apiKey: 'k',
+        ...new AiAssist.AiPrompt('Generate a thing', 'You are a helpful assistant').toRequest(),
+        converter: jsonSchemaConverter
+      });
+
+      expect(result).toFailWith(/stop_reason 'schema_enforcement_failed'/);
+      expect(result).toFailWith(/raising maxTokens will not help/);
+    });
   });
 });

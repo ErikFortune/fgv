@@ -205,6 +205,19 @@ describe('per-model thinking-off and sampling-parameter rules', () => {
       }
     );
 
+    // The off-type table has no entry for claude-sonnet-5-6, so resolveAnthropicThinkingOffType
+    // falls back to 'disabled', which that model rejects with a 400. It never reaches the wire: the
+    // thinking-required check runs first and turns 'none' into adaptive low, and the Sonnet 5.5
+    // between_tools rule does not claim the 5.6 id either.
+    test("claude-sonnet-5-6: the thinking-required check wins before the off value is consulted", async () => {
+      expect(AiAssist.isThinkingRequiredModel(anthropic, 'claude-sonnet-5-6')).toBe(true);
+      expect(AiAssist.resolveAnthropicThinkingOffType(anthropic, 'claude-sonnet-5-6')).toBe('disabled');
+      const body = await sendNone('claude-sonnet-5-6');
+      expect(body.thinking).toEqual({ type: 'adaptive' });
+      expect(body.output_config).toEqual({ effort: 'low' });
+      expect(JSON.stringify(body)).not.toMatch(/"disabled"|"between_tools"/);
+    });
+
     // "No `thinking` field: Thinking off" — omission is already off on the older models.
     test.each(['claude-haiku-4-5-20251001', 'claude-sonnet-4-6'])(
       '%s sends no thinking field',
@@ -441,9 +454,6 @@ describe('per-model thinking-off and sampling-parameter rules', () => {
       ['claude-sonnet-5-5-20261101', 'between_tools'],
       ['claude-sonnet-5', 'disabled'],
       ['claude-sonnet-5-50', 'disabled'],
-      // claude-sonnet-5-6 rejects between_tools; it is thinking-required, so a 'none' never reaches
-      // the off value, but the Sonnet 5.5 rule must not claim it.
-      ['claude-sonnet-5-6', 'disabled'],
       ['claude-haiku-5-5', 'disabled'],
       ['claude-opus-5', 'disabled']
     ] as const)('%s turns thinking off with %s', (model, expected) => {

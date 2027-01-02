@@ -61,9 +61,26 @@ below confirmed the shape with a 401 body.
   default to `medium` effort (Sonnet 5.5 defaulted to `high`).
 - **Other 5.6 behaviour ai-assist does not model** (from the what's-new pages): editing earlier
   turns while replaying thinking blocks returns a 400; most non-standard JSON Schema keywords on
-  structured outputs return a 400; a new `schema_enforcement_failed` stop reason can appear (ai-assist
-  reads only `max_tokens` as a distinguished stop reason, so it surfaces as a normal, un-truncated
-  reply whose JSON may not validate).
+  structured outputs return a 400.
+- **`schema_enforcement_failed` now fails the call.** Models later than Claude 5.5 (so both 5.6
+  tiers) can stop with `stop_reason: "schema_enforcement_failed"` on HTTP 200 when the output could
+  not be completed to match the schema; `content` can be empty or the JSON cut short, and Anthropic's
+  recovery is to discard the response and send the request again
+  ([troubleshooting structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/troubleshooting),
+  fetched 2027-01-02). ai-assist used to special-case only `max_tokens`, so this came back as a
+  successful, un-truncated reply: `generateJsonCompletion` then failed with a misleading "raise
+  maxTokens" parse error, and `callProviderCompletion` with `structuredOutput` returned a success
+  labelled `'schema'`. Both the non-streaming parse (`completionClient.ts`) and the streaming adapter
+  (`streamingAdapters/anthropic.ts`, a terminal `error` event in place of `done`) now fail with a
+  message naming the stop reason, saying the output did not meet the schema, and that retrying may
+  help where raising `maxTokens` will not. The shared constant and message live in
+  `anthropicStopReasons.ts`. ai-assist does not retry on its own.
+- **Follow-up, not done here: `refusal`.** The same page says a safety refusal under structured
+  outputs is also HTTP 200 with `stop_reason: "refusal"`, and its output "might not match your
+  schema, because the refusal message takes precedence over schema constraints". ai-assist still
+  returns that as a normal reply in both paths, so a JSON caller sees a parse failure that does not
+  say the model refused. It is the same shape as the fix above, but whether a refusal should fail
+  the call or be surfaced as a distinguished outcome is a design choice for its own change.
 - **Testbed.** No tier reaches a model with its own off value any more, so the unit tests that cover
   the canary's `between_tools` rows now probe `claude-sonnet-5-5` as a raw extra model; the live
   `anthropic-model-tiers` scenario itself probes only the tiers and the fable / haiku aliases.

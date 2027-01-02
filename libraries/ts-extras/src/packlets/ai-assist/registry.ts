@@ -162,10 +162,11 @@ const BUILTIN_PROVIDERS: ReadonlyArray<IAiProviderDescriptor> = [
     //
     // These lists and the sampling list below are dash-bounded on purpose: a future point release
     // of a listed family (claude-fable-5-3 under 'claude-fable-5', or a dated snapshot of any listed
-    // id) is matched and so degraded or refused locally until someone reviews it. An entry that
-    // names a point release ('claude-opus-5-5') does not reach the next one ('claude-opus-5-6'),
-    // which is why each 5.6 id has its own entry. That is the safe direction for a refusal. It deliberately
-    // differs from maxOutputTokens, which matches exact ids only, because a guessed limit is unsafe.
+    // id) is matched and so degraded or refused locally until someone reviews it. That is the safe
+    // direction for a refusal. It deliberately differs from maxOutputTokens, which matches exact ids
+    // only, because a guessed limit is unsafe. The bounding has a cost: an entry that names a point
+    // release ('claude-opus-5-5') does not reach the next one ('claude-opus-5-6'), which is why each
+    // 5.6 id has its own entry.
     thinkingRequiredModelPrefixes: [
       'claude-opus-5-5',
       'claude-opus-5-6',

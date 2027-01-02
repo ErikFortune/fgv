@@ -14,7 +14,8 @@ summary:
     @anthropic:sonnet → claude-sonnet-5-6 and @anthropic:opus → claude-opus-5-6, each thinking-required
     (no off value), on JSON-outputs structured output and a 128000 max output; the retention
     requirement is documented on the alias, README, CAPABILITIES and change file; claude-sonnet-4-5
-    left AnthropicThinkingModelNames.
+    left AnthropicThinkingModelNames. A schema_enforcement_failed stop reason now fails the call in
+    both the non-streaming and streaming Anthropic paths instead of returning a partial reply.
   diverged: >
     The base tier's effort 'none' changed meaning: it sent between_tools to Sonnet 5.5 and is now
     degraded to 'low', since Sonnet 5.6 has no off value. The live canary could not run — no
@@ -28,6 +29,7 @@ keywords:
   - claude-opus-5-6 data retention 400
   - zero data retention
   - thinking cannot be disabled
+  - schema_enforcement_failed stop reason
   - between_tools rejected
   - forced tool_choice refusal
   - max output tokens citations
