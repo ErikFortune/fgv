@@ -114,7 +114,7 @@ async function sendStructuredOutput(request: IAdaptedRequest): Promise<Result<st
       maxTokens: ADAPTED_MAX_TOKENS,
       structuredOutput: { mode: 'schema', schema: request.schema, onUnsupported: 'fail' }
     })
-  ).onSuccess((response) => succeed(response.content));
+  ).asResult.onSuccess((response) => succeed(response.content));
 }
 
 /**

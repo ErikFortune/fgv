@@ -518,10 +518,10 @@ function blockPrivateNetworks(options?: IBlockPrivateNetworksGuardOptions): IAdd
 // @public
 function blockPrivateNetworksPolicy(options?: IBlockPrivateNetworksOptions): IAddressPolicy;
 
-// Warning: (ae-forgotten-export) The symbol "CompletionResult" needs to be exported by the entry point index.d.ts
+// Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
 //
 // @public
-function callProviderCompletion(params: IProviderCompletionParams): Promise<CompletionResult>;
+function callProviderCompletion(params: IProviderCompletionParams): Promise<DetailedResult<IAiCompletionResponse, IAiCallFailure>>;
 
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
 // Warning: (ae-unresolved-link) The @link reference could not be resolved: This type of declaration is not supported yet by the resolver
@@ -2457,7 +2457,6 @@ type IModelFamilyConfig = IGptImageModelOptions | IGrokImagineModelOptions | IGe
 //
 // @public
 interface IModelLadderMap {
-    // (undocumented)
     readonly [alias: string]: ReadonlyArray<string>;
 }
 
