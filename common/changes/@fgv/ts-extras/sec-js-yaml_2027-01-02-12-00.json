@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@fgv/ts-extras",
+      "comment": "Raise the js-yaml dependency floor to ~4.3.3 for GHSA-2xrw-5p2q-h55j.",
+      "type": "patch"
+    }
+  ],
+  "packageName": "@fgv/ts-extras"
+}
