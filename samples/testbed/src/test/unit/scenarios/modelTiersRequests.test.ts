@@ -299,7 +299,9 @@ describe('max-output requests carry the recorded limit on the wire', () => {
 /** Ids the fake Anthropic rejects `thinking: {type: 'disabled'}` for (Anthropic's thinking page). */
 const ANTHROPIC_REJECTS_DISABLED: ReadonlyArray<string> = [
   'claude-sonnet-5-5',
+  'claude-sonnet-5-6',
   'claude-opus-5-5',
+  'claude-opus-5-6',
   'claude-fable-5-2'
 ];
 
@@ -379,25 +381,21 @@ describe('anthropic-model-tiers, keyed, against a fake Anthropic', () => {
     const sent = stubFetch(fakeAnthropic);
     const result = await runScenario(anthropicModelTiersScenario);
     expect(result).toSucceedAndSatisfy((report: string) => {
-      // haiku 'none' sends disabled and sonnet 'none' sends between_tools; both answer. The
-      // thinking-required models degrade to 'low' and answer.
+      // haiku 'none' sends disabled and answers. The thinking-required models — sonnet-5-6, which
+      // has no off value, included — degrade to 'low' and answer.
       expect(report).toMatch(
         /\[PASS\] @anthropic:haiku effort=none\s+claude-haiku-5-5\s+\(sent with thinking off\)/
       );
       expect(report).toMatch(
-        /\[PASS\] base effort=none\s+claude-sonnet-5-5\s+\(sent with thinking off \(between_tools\)\)/
+        /\[PASS\] base effort=none\s+claude-sonnet-5-6\s+\(degraded to 'low' \(thinking-required\)\)/
       );
       expect(report).toMatch(
-        /\[PASS\] advanced effort=none\s+claude-opus-5-5\s+\(degraded to 'low' \(thinking-required\)\)/
+        /\[PASS\] advanced effort=none\s+claude-opus-5-6\s+\(degraded to 'low' \(thinking-required\)\)/
       );
       expect(report).toMatch(/\[PASS\] @anthropic:fable effort=low\s+claude-fable-5-2/);
-      // 'fail' answers on sonnet (between_tools) and refuses locally on the thinking-required models.
-      // Raw disabled is the provider's 400 on all four; its own text is shown after the stated reason.
-      expect(report).toMatch(/\[PASS\] base none\+fail\s+claude-sonnet-5-5\n/);
-      expect(report).toMatch(
-        /\[EXPECTED-REJECT\] base none raw\s+claude-sonnet-5-5\s+\(the provider still rejects disabled; this model's off value is between_tools: AI API returned 400: .*between_tools/
-      );
-      for (const label of ['advanced', 'frontier', '@anthropic:fable']) {
+      // 'fail' refuses locally on the thinking-required models, and raw disabled is the provider's
+      // 400 on each.
+      for (const label of ['base', 'advanced', 'frontier', '@anthropic:fable']) {
         expect(report).toContain(`[REFUSED-LOCALLY] ${label} none+fail `);
         expect(report).toContain(`[EXPECTED-REJECT] ${label} none raw `);
       }
@@ -422,18 +420,19 @@ describe('anthropic-model-tiers, keyed, against a fake Anthropic', () => {
     );
     // haiku effort=none and haiku none+fail — both send thinking disabled.
     expect(haikuDisabled).toHaveLength(2);
-    // sonnet effort=none and none+fail go out as between_tools, with no effort beside it.
-    const sonnetOff = bodies.filter(
-      (b) => b.model === 'claude-sonnet-5-5' && (b.thinking as { type?: string })?.type === 'between_tools'
-    );
-    expect(sonnetOff).toHaveLength(2);
-    for (const b of sonnetOff) {
-      expect(b.output_config).toBeUndefined();
-    }
-    // opus effort=none goes out as adaptive 'low'.
+    // No tier reaches a model whose off value is between_tools any more, so none is sent.
+    expect(bodies.some((b) => (b.thinking as { type?: string })?.type === 'between_tools')).toBe(false);
+    // sonnet and opus effort=none go out as adaptive 'low'.
     expect(bodies).toContainEqual(
       expect.objectContaining({
-        model: 'claude-opus-5-5',
+        model: 'claude-sonnet-5-6',
+        thinking: { type: 'adaptive' },
+        output_config: { effort: 'low' }
+      })
+    );
+    expect(bodies).toContainEqual(
+      expect.objectContaining({
+        model: 'claude-opus-5-6',
         thinking: { type: 'adaptive' },
         output_config: { effort: 'low' }
       })

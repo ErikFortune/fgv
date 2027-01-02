@@ -1655,17 +1655,17 @@ describe('structured output', () => {
       {
         label: '@anthropic:sonnet via the base tier',
         route: {},
-        model: 'claude-sonnet-5-5'
+        model: 'claude-sonnet-5-6'
       },
       {
         label: '@anthropic:opus via the advanced tier',
         route: { tier: 'advanced' as const },
-        model: 'claude-opus-5-5'
+        model: 'claude-opus-5-6'
       },
       {
         label: '@anthropic:opus via the frontier cascade',
         route: { tier: 'frontier' as const },
-        model: 'claude-opus-5-5'
+        model: 'claude-opus-5-6'
       },
       {
         label: '@anthropic:fable via modelOverride',

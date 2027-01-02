@@ -25,7 +25,7 @@ fgv-stable token (`flash`, `pro`, `flash-image`, `embedding`, …) that outlives
 // Registered today (each provider descriptor's `aliases` map):
 '@google-gemini:flash'  ->  'gemini-helium'      // fgv alias → concrete id
 '@openai:flagship'      ->  'gpt-6.2-sol'
-'@anthropic:opus'       ->  'claude-opus-5-5'
+'@anthropic:opus'       ->  'claude-opus-5-6'
 
 // When an RHS is itself a provider-native undated alias rather than a dated snapshot, resolution
 // follows one further `@fgv-alias → provider-native-alias` hop (cycle-guarded).
@@ -147,9 +147,17 @@ there is no 2-D selection and no competition between the axes.
 
 | slot | OpenAI | Anthropic | Gemini |
 |---|---|---|---|
-| `base` | `@openai:mini` → `gpt-6-luna` | `@anthropic:sonnet` → `claude-sonnet-5-5` | `@google-gemini:flash` → `gemini-helium` |
-| `advanced` | `@openai:flagship` → `gpt-6.2-sol` | `@anthropic:opus` → `claude-opus-5-5` | `@google-gemini:pro` → `gemini-4-carbon` |
+| `base` | `@openai:mini` → `gpt-6-luna` | `@anthropic:sonnet` → `claude-sonnet-5-6` | `@google-gemini:flash` → `gemini-helium` |
+| `advanced` | `@openai:flagship` → `gpt-6.2-sol` | `@anthropic:opus` → `claude-opus-5-6`¹ | `@google-gemini:pro` → `gemini-4-carbon` |
 | `frontier` | `@openai:pro` → `gpt-6.3-astra` | *(unset → advanced/opus)* | *(unset → advanced/pro)* |
+
+¹ **`claude-opus-5-6` requires 30-day data retention.** Anthropic returns a 400 for every request
+from an organization without 30-day retention (or qualifying zero-data-retention terms); Opus 5.5
+has no such requirement. ai-assist cannot see an account's retention setting, so it does not check:
+the provider's 400 text arrives in the failure message (`AI API returned 400: …`). If your
+organization lacks 30-day retention, name `claude-opus-5-5` explicitly — as `modelOverride`, or as
+`defaultModel.advanced` on a descriptor you build — instead of `@anthropic:opus` or the advanced
+and frontier tiers.
 
 **What moving to these targets changed for callers (2026-11).** Anthropic's base tier
 (`claude-sonnet-5-5`) sends structured output as `output_config.format` rather than a forced tool,
@@ -171,17 +179,28 @@ thinks more by default: Helium's default level is `high`, where 3.8 Flash's was 
 `"high"` for Gemini Helium … and `"medium"` for … Gemini 3.8 Flash", thinking page, fetched
 2026-12-18).
 
+**What the 2027-01 rotation changed for callers.** Anthropic's base tier moved to
+`claude-sonnet-5-6` and its advanced tier (and so the frontier cascade) to `claude-opus-5-6`, both
+released 2026-12-21 at the 5.5 prices. Neither can turn thinking off: a generic `'none'` on the base
+tier, which sent `between_tools` to Sonnet 5.5, is now sent as `'low'` (or refused under
+`onUnsupported: 'fail'`), since Sonnet 5.6 returns a 400 for `between_tools` and `disabled`. Both
+default to `medium` effort (Sonnet 5.5's default was `high`), reject a forced `tool_choice` and so keep
+JSON-outputs structured output, and return a 400 for most non-standard JSON Schema keywords. The
+advanced tier now needs 30-day data retention (see the note under the tier table). Opus 5.5 and
+Sonnet 5.5 stay Active and keep their declarations.
+
 **Per-model rules ai-assist now enforces.**
 
 - A generic `thinking: { effort: 'none' }` means thinking off on every Anthropic model: it sends
   `thinking: { type: 'disabled' }` to an adaptive model that accepts it (`claude-sonnet-5`,
   `claude-opus-5`, `claude-haiku-5-5`), no `thinking` field to an older model (already off), and
   `'low'` — or a refusal under `onUnsupported: 'fail'` — to a model that cannot turn thinking off
-  (`claude-opus-5-5`, Fable and Mythos 5.x, `claude-mythos-preview`; declared in
+  (`claude-opus-5-5`, `claude-opus-5-6`, `claude-sonnet-5-6`, Fable and Mythos 5.x,
+  `claude-mythos-preview`; declared in
   `thinkingRequiredModelPrefixes`, alongside `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-sol`, `gpt-6.3-astra`,
   Gemini 4 and the Gemini
   Pro ids).
-- **`claude-sonnet-5-5` (`@anthropic:sonnet`, the base tier) turns thinking off with `between_tools`.**
+- **`claude-sonnet-5-5` (the base tier until 2027-01) turns thinking off with `between_tools`.**
   It rejects `disabled`, and its own off value is declared as data:
   `IAiProviderDescriptor.anthropicThinkingOffTypes` (`[{ modelPrefix: 'claude-sonnet-5-5', type:
   'between_tools' }]`, read through `AiAssist.resolveAnthropicThinkingOffType`). So a `'none'` there
@@ -323,7 +342,12 @@ once a non-forcing format (`anthropic-output-format`) was declared for it by a l
 than the `''` catch-all. A catch-all is a claim about **every** future id. The 2026-11 rotation is the
 same lesson the other way round: `claude-sonnet-5-5` rejects forcing and needed its own entry, while
 `claude-haiku-5-5` accepts forcing and stays on the catch-all but needed an
-`adaptiveThinkingModelPrefixes` entry, because it rejects the budget thinking shape.
+`adaptiveThinkingModelPrefixes` entry, because it rejects the budget thinking shape. The 2027-01
+rotation adds a third: an entry that names a point release (`claude-sonnet-5-5`) does not reach the
+next one. That was right for the off value — a family-wide `between_tools` rule would have sent
+Sonnet 5.6 a value it rejects — but it means each 5.6 id needed its own thinking-required,
+structured-output and max-output entries; the family-wide `claude-sonnet-5` / `claude-opus-5`
+adaptive and sampling entries already reached them.
 
 ### Gemini defaults (first migrated provider)
 
@@ -484,8 +508,8 @@ Gemini's schema is an OpenAPI-3.0 subset that **rejects** draft-07 keywords rath
 than ignoring them, so the schema goes through the same sanitizer the Gemini tool
 path uses.
 
-Anthropic has two mechanisms, split by model line. `claude-opus-5-5`, `claude-sonnet-5-5`,
-`claude-fable-5-1`, `claude-mythos-5-1`, `claude-fable-5-2` and `claude-mythos-5-2` return a 400 on a
+Anthropic has two mechanisms, split by model line. `claude-opus-5-5`, `claude-opus-5-6`,
+`claude-sonnet-5-5`, `claude-sonnet-5-6`, `claude-fable-5-1`, `claude-mythos-5-1`, `claude-fable-5-2` and `claude-mythos-5-2` return a 400 on a
 forced `tool_choice`, so they declare
 `anthropic-output-format`: Anthropic's JSON outputs, constrained decoding with the
 reply as text, reported as `'schema'`. (`tool_choice: auto` + a `strict` tool was the

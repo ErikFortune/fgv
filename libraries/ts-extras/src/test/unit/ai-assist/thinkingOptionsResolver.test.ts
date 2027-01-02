@@ -505,12 +505,12 @@ describe('mergeThinkingConfig', () => {
         providers: [
           {
             provider: 'anthropic',
-            models: ['claude-sonnet-4-5'],
+            models: ['claude-sonnet-5-5'],
             config: { effort: 'high' }
           }
         ]
       };
-      const result = mergeThinkingConfig(config, 'claude-sonnet-4-5-20250929', 'anthropic');
+      const result = mergeThinkingConfig(config, 'claude-sonnet-5-5-20260928', 'anthropic');
       expect(result).toSucceedAndSatisfy((r) => {
         expect(r.anthropicEffort).toBe('high');
       });
@@ -537,12 +537,12 @@ describe('mergeThinkingConfig', () => {
         providers: [
           {
             provider: 'anthropic',
-            models: ['claude-sonnet-4-5'],
+            models: ['claude-sonnet-5-5'],
             config: { effort: 'high' }
           }
         ]
       };
-      const result = mergeThinkingConfig(config, 'claude-sonnet-4-6-20251001', 'anthropic');
+      const result = mergeThinkingConfig(config, 'claude-sonnet-5-6-20261221', 'anthropic');
       expect(result).toSucceedAndSatisfy((r) => {
         expect(r.anthropicEffort).toBeUndefined();
       });

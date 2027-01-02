@@ -56,6 +56,8 @@ describe('AiAssist.resolveMaxOutputTokens', () => {
   describe('against the shipped registry', () => {
     test('a concrete model id resolves to its recorded limit', () => {
       expect(AiAssist.resolveMaxOutputTokens(getDescriptor('anthropic'), 'claude-opus-5-5')).toBe(128000);
+      expect(AiAssist.resolveMaxOutputTokens(getDescriptor('anthropic'), 'claude-opus-5-6')).toBe(128000);
+      expect(AiAssist.resolveMaxOutputTokens(getDescriptor('anthropic'), 'claude-sonnet-5-6')).toBe(128000);
       expect(AiAssist.resolveMaxOutputTokens(getDescriptor('anthropic'), 'claude-haiku-4-5')).toBe(64000);
       expect(AiAssist.resolveMaxOutputTokens(getDescriptor('openai'), 'gpt-6-luna')).toBe(128000);
     });
@@ -70,8 +72,9 @@ describe('AiAssist.resolveMaxOutputTokens', () => {
     });
 
     test.each([
-      ['anthropic', 'claude-opus-5-6'],
-      ['anthropic', 'claude-sonnet-5-6'],
+      ['anthropic', 'claude-opus-5-7'],
+      ['anthropic', 'claude-sonnet-5-7'],
+      ['anthropic', 'claude-sonnet-5-6-20261221'],
       ['anthropic', 'claude-sonnet-50'],
       ['anthropic', 'claude-haiku-4-5-1'],
       ['anthropic', 'claude-haiku-4-5-2025100'],
@@ -100,7 +103,10 @@ describe('AiAssist.resolveMaxOutputTokens', () => {
         AiAssist.resolveMaxOutputTokens(anthropic, 'claude-haiku-5-5')
       );
       expect(AiAssist.resolveMaxOutputTokens(anthropic, '@anthropic:opus')).toBe(
-        AiAssist.resolveMaxOutputTokens(anthropic, 'claude-opus-5-5')
+        AiAssist.resolveMaxOutputTokens(anthropic, 'claude-opus-5-6')
+      );
+      expect(AiAssist.resolveMaxOutputTokens(anthropic, '@anthropic:sonnet')).toBe(
+        AiAssist.resolveMaxOutputTokens(anthropic, 'claude-sonnet-5-6')
       );
       expect(AiAssist.resolveMaxOutputTokens(getDescriptor('openai'), '@openai:nano')).toBe(128000);
       expect(AiAssist.resolveMaxOutputTokens(getDescriptor('google-gemini'), '@google-gemini:pro')).toBe(

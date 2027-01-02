@@ -1,0 +1,10 @@
+{
+  "changes": [
+    {
+      "packageName": "@fgv/ts-extras",
+      "comment": "ai-assist: rotate @anthropic:sonnet to claude-sonnet-5-6 and @anthropic:opus to claude-opus-5-6, with thinking-required, JSON-outputs structured-output and 128000 max-output declarations for both. Neither can turn thinking off, so a generic effort 'none' on the base tier is now sent as 'low' (it sent between_tools to claude-sonnet-5-5). claude-opus-5-6 returns a 400 for an organization without 30-day data retention; ai-assist does not check this, and a caller without it should name claude-opus-5-5 explicitly. AnthropicThinkingModelNames gains both 5.6 ids and drops the retired claude-sonnet-4-5.",
+      "type": "minor"
+    }
+  ],
+  "packageName": "@fgv/ts-extras"
+}

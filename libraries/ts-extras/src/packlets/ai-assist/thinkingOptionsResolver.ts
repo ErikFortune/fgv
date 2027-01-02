@@ -228,8 +228,8 @@ function genericEffortToXai(effort: 'none' | 'low' | 'medium' | 'high'): IXAiThi
  * - if models array is present, resolved model must match (exact or base-name prefix)
  * - if models array is absent, the block is provider-generic (applies to all)
  *
- * Prefix matching supports versioned IDs: `'claude-sonnet-4-5'` matches resolved
- * `'claude-sonnet-4-5-20250929'`. An entry matches when it equals the resolved model
+ * Prefix matching supports versioned IDs: `'claude-sonnet-5-5'` matches resolved
+ * `'claude-sonnet-5-5-20260928'`. An entry matches when it equals the resolved model
  * or when the resolved model starts with the entry followed by a `-`.
  *
  * 'other' blocks require models to be present (enforced by the type).

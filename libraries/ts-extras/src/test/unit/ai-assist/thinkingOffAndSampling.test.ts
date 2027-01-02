@@ -132,7 +132,7 @@ describe('per-model thinking-off and sampling-parameter rules', () => {
     // claude-sonnet-5-5 400s on 'disabled' with "To turn thinking off on this model, send
     // "thinking": {"type": "between_tools"} instead" (live, 2026-11-09). A 'none' sends no effort,
     // so between_tools' 400 at effort xhigh and max cannot be reached.
-    test.each(['claude-sonnet-5-5', '@anthropic:sonnet'])(
+    test.each(['claude-sonnet-5-5', 'claude-sonnet-5-5-20260928'])(
       '%s sends thinking between_tools and no effort',
       async (model) => {
         const body = await sendNone(model);
@@ -169,13 +169,19 @@ describe('per-model thinking-off and sampling-parameter rules', () => {
       expect((body.output_config as Record<string, unknown>).effort).toBeUndefined();
     });
 
+    // claude-opus-5-6 and claude-sonnet-5-6: "400 error" for disabled and enabled, and only Sonnet
+    // 5.5 accepts between_tools (thinking configuration reference, fetched 2027-01-02).
     test.each([
       'claude-opus-5-5',
+      'claude-opus-5-6',
+      'claude-sonnet-5-6',
+      'claude-sonnet-5-6-20261221',
       'claude-fable-5',
       'claude-fable-5-1',
       'claude-mythos-5',
       'claude-mythos-5-1',
       '@anthropic:opus',
+      '@anthropic:sonnet',
       '@anthropic:fable'
     ])('%s cannot turn thinking off: none is sent as adaptive low', async (model) => {
       const body = await sendNone(model);
@@ -183,7 +189,7 @@ describe('per-model thinking-off and sampling-parameter rules', () => {
       expect(body.output_config).toEqual({ effort: 'low' });
     });
 
-    test.each(['claude-opus-5-5', 'claude-mythos-5'])(
+    test.each(['claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-mythos-5'])(
       "%s with onUnsupported 'fail' is refused before the wire",
       async (model) => {
         expect(
@@ -286,7 +292,10 @@ describe('per-model thinking-off and sampling-parameter rules', () => {
     // thinking field and the model would think, so it is refused too.
     test.each([
       '@anthropic:opus',
+      '@anthropic:sonnet',
       'claude-opus-5-5',
+      'claude-opus-5-6',
+      'claude-sonnet-5-6',
       'claude-fable-5-1',
       'claude-mythos-5',
       'claude-mythos-preview'
@@ -324,7 +333,7 @@ describe('per-model thinking-off and sampling-parameter rules', () => {
         descriptor: anthropic,
         apiKey: 'k',
         ...prompt.toRequest(),
-        modelOverride: '@anthropic:sonnet',
+        modelOverride: 'claude-sonnet-5-5',
         thinking: { effort: 'none', onUnsupported: 'fail' }
       });
       await drain(result.orThrow());
@@ -339,7 +348,7 @@ describe('per-model thinking-off and sampling-parameter rules', () => {
         apiKey: 'k',
         ...prompt.toRequest(),
         clientTools: [],
-        model: '@anthropic:sonnet',
+        model: 'claude-sonnet-5-5',
         resolvedThinking: { anthropicThinkingDisabled: true }
       });
       await drain(result.orThrow().events);
@@ -432,6 +441,9 @@ describe('per-model thinking-off and sampling-parameter rules', () => {
       ['claude-sonnet-5-5-20261101', 'between_tools'],
       ['claude-sonnet-5', 'disabled'],
       ['claude-sonnet-5-50', 'disabled'],
+      // claude-sonnet-5-6 rejects between_tools; it is thinking-required, so a 'none' never reaches
+      // the off value, but the Sonnet 5.5 rule must not claim it.
+      ['claude-sonnet-5-6', 'disabled'],
       ['claude-haiku-5-5', 'disabled'],
       ['claude-opus-5', 'disabled']
     ] as const)('%s turns thinking off with %s', (model, expected) => {
@@ -573,7 +585,7 @@ describe('per-model thinking-off and sampling-parameter rules', () => {
     });
 
     // Anthropic rejects only non-default values on the pinned API version; its default, 1, is sent.
-    test.each(['claude-haiku-5-5', 'claude-sonnet-5-5', '@anthropic:opus'])(
+    test.each(['claude-haiku-5-5', 'claude-sonnet-5-5', '@anthropic:opus', '@anthropic:sonnet'])(
       'anthropic %s sends temperature 1 on the completion path',
       async (model) => {
         mockJson(anthropicOk);
@@ -676,6 +688,9 @@ describe('per-model thinking-off and sampling-parameter rules', () => {
     test('rejectsSamplingParams matches dash-bounded ids only', () => {
       const anthropic = getDescriptor('anthropic');
       expect(AiAssist.rejectsSamplingParams(anthropic, 'claude-opus-5-5')).toBe(true);
+      // the family-wide claude-opus-5 / claude-sonnet-5 entries reach the 5.6 point releases
+      expect(AiAssist.rejectsSamplingParams(anthropic, 'claude-opus-5-6')).toBe(true);
+      expect(AiAssist.rejectsSamplingParams(anthropic, 'claude-sonnet-5-6')).toBe(true);
       expect(AiAssist.rejectsSamplingParams(anthropic, 'claude-opus-50')).toBe(false);
       expect(AiAssist.rejectsSamplingParams(anthropic, 'claude-haiku-4-5')).toBe(false);
       expect(AiAssist.rejectsSamplingParams(getDescriptor('groq'), 'openai/gpt-oss-120b')).toBe(false);
@@ -687,7 +702,7 @@ describe('per-model thinking-off and sampling-parameter rules', () => {
 
     // "non-default … values return a 400 error on every request, regardless of whether thinking is
     // used": the default is accepted with thinking on too, on the models that restrict sampling.
-    test.each(['claude-haiku-5-5', 'claude-sonnet-5-5', '@anthropic:opus'])(
+    test.each(['claude-haiku-5-5', 'claude-sonnet-5-5', '@anthropic:opus', '@anthropic:sonnet'])(
       'completion: %s sends temperature 1 with effort low',
       async (model) => {
         mockJson(anthropicOk);
@@ -826,6 +841,7 @@ describe('per-model thinking-off and sampling-parameter rules', () => {
     const RESTRICTED: ReadonlyArray<[AiAssist.AiProviderId, string, RegExp]> = [
       ['anthropic', 'claude-haiku-5-5', /claude-haiku-5-5 does not accept a non-default temperature/],
       ['anthropic', 'claude-opus-5-5', /claude-opus-5-5 does not accept a non-default temperature/],
+      ['anthropic', 'claude-sonnet-5-6', /claude-sonnet-5-6 does not accept a non-default temperature/],
       ['openai', 'gpt-6.1-sol', /gpt-6\.1-sol does not accept a non-default temperature/],
       ['openai', 'gpt-6-astra', /gpt-6-astra does not accept a non-default temperature/]
     ];
